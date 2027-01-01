@@ -1270,7 +1270,7 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
     });
   await page.getByRole('button', { name: 'Replace current title' }).click();
   await expect(page.getByText('Director · Fern Studio')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Verified facts' })).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Accepted facts' })).toHaveCount(1);
   if (process.env.MEMORY_SHOTS)
     await page.screenshot({
       path: process.env.MEMORY_SHOTS + '/' + info.project.name + '-assigned.png',
@@ -1279,7 +1279,7 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
       fullPage: true,
     });
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Verified facts' })).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Accepted facts' })).toHaveCount(1);
   await expect(page.getByText('Curator · Fern Studio')).toBeVisible();
   await expect(page.getByText('Director · Fern Studio')).toHaveCount(0);
   const proof = page.locator('.proof').filter({ hasText: 'Director.pdf' });
@@ -1522,7 +1522,7 @@ test('Earlier without a current value in Inbox, My Day, Review and profile histo
       expect(saved).toBe(true);
     }
     await page.goto('/memory/entity?space=home&id=elm');
-    await expect(page.getByText('No verified facts yet.')).toBeVisible();
+    await expect(page.getByText('No accepted facts yet.')).toBeVisible();
     await page.locator('.fact-history > summary').filter({ hasText: 'History' }).click();
     await expect(page.getByRole('heading', { name: 'Was true earlier' })).toBeVisible();
     await page.locator('.fact-history .fact-value summary').filter({ hasText: value }).click();

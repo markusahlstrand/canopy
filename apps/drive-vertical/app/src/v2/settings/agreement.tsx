@@ -46,14 +46,16 @@ export function Agreement({ space }: { space: Space }) {
   const [said, say] = useState('');
   const p = preview.data;
   // One write per batch, each its own request (and so its own idempotency key), until the space says it is done.
-  const change = async (enabled: boolean, revert = false) => {
+  // `goOn`: the setting is already what is asked (a retry after a failed batch, or the rest still waiting), so
+  // even the first batch only goes on with it, and stops if someone changed it meanwhile.
+  const change = async (enabled: boolean, revert = false, goOn = false) => {
     let applied = 0, withdrawn = 0, more = true, stopped = false;
     const started = crypto.randomUUID();
     for (let batch = 0; more; batch++) {
       let answered = false;
       // Later batches only go on with this run; a setting changed meanwhile stops them.
       await run({ enabled, revert, started, batch }, async (client) => {
-        const r = await client.setAgreement({ enabled, ...(revert ? { revert } : {}), ...(batch ? { continue: true } : {}) });
+        const r = await client.setAgreement({ enabled, ...(revert ? { revert } : {}), ...(batch || goOn ? { continue: true } : {}) });
         applied += r.applied;
         withdrawn += r.withdrawn;
         more = r.more;
@@ -65,7 +67,7 @@ export function Agreement({ space }: { space: Space }) {
         return;
       }
       if (!answered) {
-        say(`Stopped after ${facts(enabled ? applied : withdrawn)}. Try again to go on.`);
+        say(`Stopped after ${facts(enabled ? applied : withdrawn)}. Use the button again to go on.`);
         return;
       }
       if (more) say(enabled ? `Accepted ${facts(applied)} so far…` : `${facts(withdrawn)} made suggestions again so far…`);
@@ -124,7 +126,7 @@ export function Agreement({ space }: { space: Space }) {
                 </wa-button>
               )}
               {p.enabled && p.wouldAccept.total > 0 && (
-                <wa-button variant="brand" size="small" disabled={busy} onClick={() => void change(true)}>
+                <wa-button variant="brand" size="small" disabled={busy} onClick={() => void change(true, false, true)}>
                   Accept the {facts(p.wouldAccept.total)} still waiting
                 </wa-button>
               )}
@@ -132,7 +134,7 @@ export function Agreement({ space }: { space: Space }) {
                 <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => void change(false)}>Turn off</wa-button>
               )}
               {(p.enabled || p.acceptedNow > 0) && (
-                <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => void change(false, true)}>
+                <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => void change(false, true, !p.enabled)}>
                   {p.enabled ? 'Turn off and make them suggestions again' : 'Make them all suggestions again'}
                 </wa-button>
               )}

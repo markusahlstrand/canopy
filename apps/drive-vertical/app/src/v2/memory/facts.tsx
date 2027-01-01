@@ -31,7 +31,7 @@ function byKey<T>(items: T[], key: (item: T) => string) {
 }
 const documentDate = (c: GraphClaim) => (c.validTime ? dateLabel(c.validTime) : 'Document date unknown');
 const latest = (g: FactGroup) => g.claims[0]!;
-const status = { accepted: 'Verified', suggested: 'Suggested', superseded: 'Superseded', rejected: 'Rejected' };
+const status = { accepted: 'Accepted', suggested: 'Suggested', superseded: 'Superseded', rejected: 'Rejected' };
 
 function Source({ space, claim, among }: { space: Space; claim: GraphClaim; among?: GraphClaim[] }) {
   return (
@@ -238,9 +238,9 @@ export function Profile({
         if (!rows.length && s === 'suggested') return null;
         return (
           <section key={s}>
-            <h2>{s === 'accepted' ? 'Verified facts' : 'Suggestions'}</h2>
+            <h2>{s === 'accepted' ? 'Accepted facts' : 'Suggestions'}</h2>
             {!!fields.length && <Attributes space={space} groups={fields} />}
-            {!rows.length && <Empty>No verified facts yet.</Empty>}
+            {!rows.length && <Empty>No accepted facts yet.</Empty>}
             {!!references.length && (
               <details className="fact-history">
                 <summary>Mentions and relationships ({references.length})</summary>
@@ -350,7 +350,7 @@ export function Facts({ spaces, query }: { spaces: Space[]; query: string }) {
       {spaces.map((space) => (
         <section key={space.site.slug}>
           <h2>
-            {space.site.name} <small>Verified</small>
+            {space.site.name} <small>Accepted</small>
           </h2>
           <Page key={String(documents)} space={space} query={query} facts={documents ? 'document' : 'entity'} />
         </section>

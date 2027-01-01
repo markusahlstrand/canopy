@@ -31,7 +31,7 @@
  */
 import type { HandlerInput, HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { AGREEMENT_MISSES, normalizeValue, PREDICATES, predicateById, projectCard, type AgreementPreview, type Card, type driveOperations, type ValueKind } from '../spec/model.js';
+import { AGREEMENT_MISSES, holderIdentifier, normalizeValue, PREDICATES, predicateById, projectCard, type AgreementPreview, type Card, type driveOperations, type ValueKind } from '../spec/model.js';
 import { driveCheck, fileReader, fileRef, filesOutside, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
@@ -46,6 +46,8 @@ export const ANY_DOCUMENTS = 5;
 export const AGREEMENT_BATCH = 100;
 
 const AUTO = JSON.stringify(PREDICATES.filter((p) => p.autoAccept).map((p) => p.id));
+// An identifier has one holder: confirming it for one subject sets it aside for the others (`auto:holder`).
+const HELD = JSON.stringify(PREDICATES.filter((p) => holderIdentifier(p.id)).map((p) => p.id));
 
 /** Why a fact several documents give was not accepted. */
 export type Miss = 'fewDocuments' | 'lowConfidence' | 'quoteNotFound' | 'rejected' | 'reopened' | 'otherSubject' | 'identityCheck' | 'sameName';
@@ -64,7 +66,22 @@ export type Verdict = {
   /** Every file the verdict was drawn from: a reader is shown or given it only if they read them all. */
   files: Set<string>;
   rows: ClaimRow[];
+  /** Automatic acceptances this rule handed to a person's decision (`confirmed`), now that no person's is left. */
+  handedBack: string[];
 };
+
+/**
+ * The claims among these whose last step here was the rule handing them to a person's acceptance
+ * (`settle`, `confirmed`). They are not a person's decision: if that acceptance goes, undone or
+ * otherwise, they are automatic acceptances again.
+ */
+function handedOver(ctx: OperationContext, ids: string[]): Set<string> {
+  if (!ids.length) return new Set();
+  return new Set(ctx.sql.query<{ claim_id: string }>(
+    `SELECT l.claim_id FROM graph_agreement_log l WHERE l.claim_id IN (SELECT value FROM json_each(?)) AND l.action = 'confirmed'
+      AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid)`,
+    [JSON.stringify(ids)]).map((r) => r.claim_id));
+}
 
 export function agreementOn(ctx: OperationContext): boolean {
   return ctx.sql.query<{ enabled: number }>('SELECT enabled FROM graph_agreement_settings WHERE id = 1')[0]?.enabled === 1;
@@ -117,9 +134,13 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
         AND ${retained('c.')} AND ${open.sql} ORDER BY c.valid_time DESC, c.ingest_time DESC, c.id`,
     [subjectId, predicate, value, ...open.params]);
   const files = new Set(rows.map((r) => r.file_id));
-  const verdict: Verdict = { path: null, counting: [], supporting: 0, dates: 0, misses: [], decided: false, files, rows };
+  const verdict: Verdict = { path: null, counting: [], supporting: 0, dates: 0, misses: [], decided: false, files, rows, handedBack: [] };
   if (!predicateById(predicate)?.autoAccept) return verdict;
-  if (rows.some((r) => r.status === 'accepted' && r.decided_by !== AUTO_AGREED)) return { ...verdict, decided: true };
+  const handed = handedOver(ctx, rows.filter((r) => r.status === 'accepted' && r.decided_by === 'auto:matched').map((r) => r.id));
+  if (rows.some((r) => r.status === 'accepted' && r.decided_by !== AUTO_AGREED && !handed.has(r.id))) return { ...verdict, decided: true };
+  // No person's acceptance is left: what the rule handed over counts as its own again.
+  for (const r of rows) if (handed.has(r.id)) r.decided_by = AUTO_AGREED;
+  verdict.handedBack = [...handed];
   const misses = new Set<Miss>();
   if (rows.some((r) => r.status === 'rejected')) misses.add('rejected');
   if (rows.some((r) => r.decided_by?.startsWith('reopened:'))) misses.add('reopened');
@@ -191,6 +212,10 @@ function log(ctx: OperationContext, run: string, claimId: string, action: 'accep
 export async function settle(ctx: OperationContext, subjectId: string, predicate: string, value: string,
   opts: { enabled: boolean; run: string; texts?: ReturnType<typeof textCache>; away?: HiddenFolder[]; verdict?: Verdict }): Promise<number> {
   const verdict = opts.verdict ?? await evaluate(ctx, subjectId, predicate, value, opts.texts, opts.away);
+  for (const id of verdict.handedBack) {
+    ctx.sql.exec("UPDATE graph_claims SET decided_by = ? WHERE id = ? AND status = 'accepted' AND decided_by = 'auto:matched'", [AUTO_AGREED, id]);
+    log(ctx, opts.run, id, 'accepted');
+  }
   const agreed = ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE subject_type = 'entity' AND subject_id = ? AND predicate = ? AND object_value = ?
       AND status = 'accepted' AND decided_by = ?`, [subjectId, predicate, value, AUTO_AGREED]);
@@ -235,17 +260,24 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
     ? ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
       'SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims WHERE decided_by = ?', [AUTO_AGREED])
     : ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
-      `WITH touched(id) AS (
+      `WITH named(id) AS (
           SELECT subject_id FROM graph_claims WHERE subject_type = 'entity' AND file_id IN (SELECT value FROM json_each(?))
           UNION SELECT object_entity_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND file_id IN (SELECT value FROM json_each(?))
-          UNION SELECT value FROM json_each(?)),
+          UNION SELECT value FROM json_each(?)
+          -- Whoever else these files' identifiers are said of, in any file: whom it is about may have changed for them.
+          UNION SELECT o.subject_id FROM graph_claims t JOIN graph_claims o ON o.predicate = t.predicate AND o.object_value = t.object_value
+            WHERE t.file_id IN (SELECT value FROM json_each(?)) AND t.predicate IN (SELECT value FROM json_each(?)) AND o.subject_type = 'entity'),
+        -- And their namesakes: one that appears, goes or is merged away decides whether it is clear whom a fact is about.
+        touched(id) AS (SELECT id FROM named UNION SELECT e2.id FROM named n JOIN graph_entities e1 ON e1.id = n.id
+          JOIN graph_entities e2 ON e2.type = e1.type AND e2.name_key = e1.name_key AND e2.id <> e1.id),
         valued(predicate, object_value) AS (
           SELECT DISTINCT c.predicate, c.object_value FROM graph_claims c WHERE c.subject_type = 'entity' AND c.object_value IS NOT NULL
             AND c.predicate IN (SELECT value FROM json_each(?)) AND c.subject_id IN (SELECT id FROM touched))
         -- Every subject a touched value is said of: a new reading for one can contradict another.
         SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM graph_claims c JOIN valued v
           ON v.predicate = c.predicate AND v.object_value = c.object_value WHERE c.subject_type = 'entity' ${agreedOnly}`,
-      [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []), AUTO]);
+      [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []),
+        JSON.stringify(scope.files ?? []), HELD, AUTO]);
   if (!groups.length) return;
   const run = ulid(), texts = textCache(ctx), away = restricted(ctx);
   for (const g of groups) await settle(ctx, g.subject_id, g.predicate, g.object_value, { enabled, run, texts, away });
