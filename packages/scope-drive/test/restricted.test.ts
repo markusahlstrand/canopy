@@ -522,6 +522,7 @@ const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
   'drive/source-write-journal': () => [{ key: 'change:probe' }],
   // Read out of files: Memory.
   'drive/graph-suggestions': () => [{ limit: 100 }, { limit: 1 }],
+  'drive/entity-review': () => [{ limit: 25 }, { offset: 1, limit: 1 }],
   'drive/graph-entity': (t) => [{ entityId: t.d.person }, { entityId: t.d.company, profile: true, depth: 4 }],
   'drive/graph-entities': () => [{ limit: 500 }, { limit: 1 }, { facts: 'entity' }, { facts: 'document' }],
   'drive/find-in-memory': () => [{ query: 'Zeraf' }, { query: 'zera@' }, { query: 'Norrsken' }, { query: 'Hemlig' }],

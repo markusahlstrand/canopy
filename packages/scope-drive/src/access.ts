@@ -351,6 +351,7 @@ export const OPERATION_ACCESS = {
   'drive/correct-graph-fact': 'entity',
   'drive/remove-graph-entity': 'derived',
   'drive/graph-suggestions': 'derived',
+  'drive/entity-review': 'derived',
   'drive/graph-entity': 'derived',
   'drive/graph-entities': 'derived',
   'drive/find-in-memory': 'derived',

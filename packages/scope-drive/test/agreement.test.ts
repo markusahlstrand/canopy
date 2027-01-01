@@ -355,18 +355,21 @@ describe('the rule', () => {
     expect(w.statuses()).toEqual(Array(3).fill('suggested'));
   });
 
-  it('goes back when a tax number it shares is confirmed for someone else, in another document', async () => {
+  it.each([['on', false], ['turned off, keeping what it accepted', true]])('goes back when a tax number it shares is confirmed for someone else, in another document, and comes back on undo (%s)', async (_, off) => {
     const w = await world();
     await on(w);
     await w.doc({ name: 'Calm Harbour Inn' }); await w.doc({ name: 'Calm Harbour Inn' }); await w.doc({ name: 'Calm Harbour Inn' });
     expect(w.statuses()).toEqual(Array(3).fill('accepted'));
+    if (off) await w.human.invoke('drive/set-agreement', { enabled: false });
     const vat = { predicate: 'vatID', value: 'ESB12345674', quote: 'VAT ESB12345674' };
     const a = await w.doc({ name: 'Bright Tiles Ltd', ...vat });
     await w.doc({ name: 'Calm Harbour Inn', ...vat });
     const [held] = (await w.fileGraph(a.id)).filter((c) => c.predicate === 'vatID');
-    await w.human.invoke('drive/decide-graph-claims', { fileId: a.id, claimIds: [held!.id], decision: 'accept' });
+    const r = await w.human.invoke<{ undoId: string }>('drive/decide-graph-claims', { fileId: a.id, claimIds: [held!.id], decision: 'accept' });
     expect(w.claims('vatID').map((c) => [c.name, c.status])).toEqual([['Bright Tiles Ltd', 'accepted'], ['Calm Harbour Inn', 'superseded']]);
     expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+    await w.human.invoke('drive/correct-graph-fact', { fileId: a.id, edit: { action: 'undo', groupId: r.undoId } });
+    expect(w.claims().map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
   });
 
   it('goes back when a namesake appears through another document, and comes back when it goes', async () => {
@@ -568,6 +571,20 @@ describe('shown and undone', () => {
     expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
     await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: changed.undoId } });
     expect(w.claims().filter((c) => c.status === 'accepted').map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
+  });
+
+  it.each([['accept', 'on', false], ['accept', 'turned off, keeping what it accepted', true], ['reject', 'on', false], ['reject', 'turned off, keeping what it accepted', true]] as const)(
+    'a person deciding a waiting reading (%s), undone, leaves it accepted automatically as before (%s)', async (decision, _, off) => {
+    const w = await world();
+    await on(w);
+    const low = await w.doc({ confidence: 0.5 });
+    await w.doc(); await w.doc(); await w.doc();
+    if (off) await w.human.invoke('drive/set-agreement', { enabled: false });
+    const claim = (await w.fileGraph(low.id)).find((c) => c.predicate === 'telephone')!;
+    const r = await w.human.invoke<{ undoId: string }>('drive/decide-graph-claims', { fileId: low.id, claimIds: [claim.id], decision });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+    await w.human.invoke('drive/correct-graph-fact', { fileId: low.id, edit: { action: 'undo', groupId: r.undoId } });
+    expect(w.claims().map((c) => [c.status, c.decided_by])).toEqual([['suggested', null], ...Array(3).fill(['accepted', 'auto:agreed'])]);
   });
 
   it('a person changing one reading, a document read meanwhile, undone: no reading is left handed to a person who is gone', async () => {

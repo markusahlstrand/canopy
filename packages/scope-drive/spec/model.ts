@@ -1608,7 +1608,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    */
   'drive/decide-graph-claims': {
     summary: 'Accept, reject, keep earlier or keep as the same meaning graph claims',
-    mcp: { description: 'Decide suggested Memory facts of one document: accept, reject, keep as an earlier value, or same, when the person says the suggested wording means the same as the current value: the current value stays and the document becomes a source of it. Only when the person asks for that decision; you may suggest same in conversation, never choose it yourself. Take the claim ids and their `reviewToken`s (as `expected`, required for earlier and same) from drive_file-graph or drive_graph-suggestions. `same` answers an `undoId`: drive_correct-graph-fact with `action: undo` takes it back.' },
+    mcp: { description: 'Decide suggested Memory facts of one document: accept, reject, keep as an earlier value, or same, when the person says the suggested wording means the same as the current value: the current value stays and the document becomes a source of it. Only when the person asks for that decision; you may suggest same in conversation, never choose it yourself. Take the claim ids and their `reviewToken`s (as `expected`, required for earlier and same) from drive_file-graph or drive_graph-suggestions. `accept`, `reject` and `same` answer an `undoId`: drive_correct-graph-fact with `action: undo` takes the whole decision back.' },
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({
       fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject', 'earlier', 'same']),
@@ -1621,7 +1621,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     }),
     output: z.object({
       changed: z.number().int(), claims: z.array(graphClaim),
-      /** For `same`: the change, for `drive/correct-graph-fact` `{ action: 'undo', groupId }`. */
+      /** For `accept`, `reject` and `same`: the whole change, for `drive/correct-graph-fact` `{ action: 'undo', groupId }`. */
       undoId: z.string().optional(),
     }),
     http: { method: 'POST', path: '/files/{fileId}/graph/decisions' },
@@ -1707,6 +1707,19 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({ limit: z.number().int().min(1).max(100).optional() }),
     output: z.object({ claims: z.array(graphClaim) }),
     http: { method: 'GET', path: '/graph/suggestions' },
+  },
+  /**
+   * The review queue by person, company or place: every waiting fact of each one, complete, from
+   * documents the reader can open. Most documents and surest readings first; `total` counts the same way.
+   */
+  'drive/entity-review': {
+    summary: 'List waiting Memory facts grouped by person, company or place',
+    permission: 'drive:read',
+    input: z.object({ offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(25).optional() }),
+    output: z.object({ total: z.number().int(), entities: z.array(z.object({
+      id: z.string(), documents: z.number().int(), claims: z.array(graphClaim),
+    })) }),
+    http: { method: 'GET', path: '/graph/review/entities' },
   },
   /** One entity: what is known about it, which documents it is in, and who or what it connects to. */
   'drive/graph-entity': {

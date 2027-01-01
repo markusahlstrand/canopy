@@ -12,6 +12,7 @@ import { Corrections, RemoveEntity } from './corrections';
 import { Merge } from './merge';
 import { ContactLink } from './contact';
 import { Review } from './review';
+import { ByEntity } from './by-entity';
 import { changes, useMemoryReview } from './model';
 import './style.css';
 
@@ -265,7 +266,19 @@ export default function Memory({ visible }: SectionProps) {
       >
         {list === 'review' ? (
           <Corrections>
-            <Review results={review} query={search} />
+            <nav className="review-views" aria-label="Review views">
+              {(['list', 'entity'] as const).map((v) => (
+                <button
+                  type="button"
+                  key={v}
+                  aria-pressed={(query.get('by') === 'entity') === (v === 'entity') ? 'true' : 'false'}
+                  onClick={() => navigate('/memory/review' + (v === 'entity' ? '?by=entity' : ''))}
+                >
+                  {v === 'entity' ? 'By person or company' : 'One by one'}
+                </button>
+              ))}
+            </nav>
+            {query.get('by') === 'entity' ? <ByEntity spaces={visible} query={search} /> : <Review results={review} query={search} />}
           </Corrections>
         ) : list === 'facts' ? (
           <Corrections>
