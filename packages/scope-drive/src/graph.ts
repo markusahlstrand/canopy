@@ -36,7 +36,7 @@ import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
 import { awayFrom, driveCheck, fileReader, filesOutside, hiddenFolders, reader, seenFrom, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
-import { agreementOf, AUTO_AGREED } from './agreement.js';
+import { agreementOf, AUTO_AGREED, restoreWithdrawn } from './agreement.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
@@ -1553,6 +1553,7 @@ export const graphHandlers = {
         throw editConflict();
       await undoEdit(ctx, fileId, edit.groupId);
       undoSame(ctx, edit.groupId);
+      restoreWithdrawn(ctx, edit.groupId);
       return {};
     }
     const before = new Map<string, ClaimRow | null>();
@@ -1616,6 +1617,17 @@ export const graphHandlers = {
         ctx.sql.exec('UPDATE graph_claims SET decided_by=?, decided_at=? WHERE id=?', [ctx.principal, ctx.now(), row.id]);
         // As any fact a person accepts about it, it makes the entity real.
         if (row.subject_type === 'entity') ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [row.subject_id]);
+        // And, as an accept from the review queue, other waiting readings of the same value become its
+        // sources: same bound and per-file guards, each undoable on its own.
+        const now = ctx.now();
+        for (const c of ctx.sql.query<ClaimRow>(`SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id
+            WHERE c.subject_type = ? AND c.subject_id = ? AND c.predicate = ? AND c.object_entity_id IS ? AND c.object_value IS ?
+              AND c.status = 'suggested' AND f.state = 'live' AND ${retained('c.')} LIMIT 100`,
+          [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value])) {
+          if (c.decided_by?.startsWith('reopened:') || !await readable(c.file_id) || !(await driveCheck(ctx, DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+          ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:matched', decided_at=? WHERE id=?", [now, c.id]);
+          journal(ctx, 'match', new Map([[c.id, withMeaning(ctx, c)]]));
+        }
         return {};
       }
       if (edit.action === 'undoEarlier') {
@@ -2090,6 +2102,7 @@ export const graphHandlers = {
       // Always restore people and employers with their titles intact. Any conflicts
       // become visible on the profile, where the person can resolve them.
       ctx.sql.exec('DELETE FROM graph_removals WHERE entity_id = ?', [entityId]);
+      restoreWithdrawn(ctx, expected);
       return {};
     }
     const readable = readability(ctx);

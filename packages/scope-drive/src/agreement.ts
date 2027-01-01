@@ -202,6 +202,24 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
   return verdict;
 }
 
+/**
+ * Undoing a decision takes back what followed from it too: the automatic acceptances the settle right
+ * after it withdrew (logged under its undo id) are the rule's again, when they are still waiting and
+ * nothing else happened to them since. This holds with the rule off as well, since turning it off
+ * keeps what it accepted. The settle after the undo then checks each one against the rule again.
+ */
+export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
+  const rows = ctx.sql.query<{ claim_id: string }>(
+    `SELECT l.claim_id FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id
+      WHERE l.run_id = ? AND l.action = 'withdrawn' AND c.status = 'suggested' AND c.decided_by IS NULL
+        AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid)`, [undoId]);
+  const run = ulid(), now = ctx.now();
+  for (const r of rows) {
+    ctx.sql.exec("UPDATE graph_claims SET status = 'accepted', decided_by = ?, decided_at = ? WHERE id = ?", [AUTO_AGREED, now, r.claim_id]);
+    log(ctx, run, r.claim_id, 'accepted');
+  }
+}
+
 function log(ctx: OperationContext, run: string, claimId: string, action: 'accepted' | 'withdrawn' | 'confirmed') {
   ctx.sql.exec('INSERT INTO graph_agreement_log (run_id, claim_id, action, actor, at) VALUES (?, ?, ?, ?, ?)',
     [run, claimId, action, ctx.principal, ctx.now()]);
@@ -255,7 +273,11 @@ export type SettleScope = { files?: string[]; entities?: string[] } | 'all';
  * entities, or every automatic acceptance (`all`). Off, only facts already accepted automatically
  * are looked at, since nothing is accepted.
  */
-export async function settleAgreements(ctx: OperationContext, scope: SettleScope) {
+/**
+ * `run` names the pass in the log: the settle right after an undoable decision takes that decision's
+ * undo id, so undoing it can give back what this pass withdrew (`restoreWithdrawn`).
+ */
+export async function settleAgreements(ctx: OperationContext, scope: SettleScope, run = ulid()) {
   const enabled = agreementOn(ctx);
   // Off, only facts the rule accepted: still automatic, or handed to a person's acceptance that may be gone.
   const agreedOnly = enabled ? '' : `AND EXISTS (SELECT 1 FROM graph_claims a WHERE a.subject_id = c.subject_id AND a.predicate = c.predicate
@@ -283,7 +305,7 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
       [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []),
         JSON.stringify(scope.files ?? []), HELD, AUTO]);
   if (!groups.length) return;
-  const run = ulid(), texts = textCache(ctx), away = restricted(ctx);
+  const texts = textCache(ctx), away = restricted(ctx);
   for (const g of groups) await settle(ctx, g.subject_id, g.predicate, g.object_value, { enabled, run, texts, away });
 }
 
