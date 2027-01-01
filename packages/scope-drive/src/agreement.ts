@@ -260,8 +260,14 @@ export type Candidate = { subjectId: string; predicate: string; value: string; v
  * caller reads every file its verdict was drawn from and may change every file that counts.
  */
 export async function candidates(ctx: OperationContext, readable: Readable, writable: Readable): Promise<Candidate[]> {
-  const texts = textCache(ctx), away = restricted(ctx);
   const out: Candidate[] = [];
+  for await (const c of eachCandidate(ctx, readable, writable)) out.push(c);
+  return out;
+}
+
+/** The same list one at a time, so a batch judges no more facts than it takes. */
+async function* eachCandidate(ctx: OperationContext, readable: Readable, writable: Readable): AsyncGenerator<Candidate> {
+  const texts = textCache(ctx), away = restricted(ctx);
   const groups = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
     `SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM graph_claims c
       JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id AND f.state = 'live'
@@ -275,16 +281,15 @@ export async function candidates(ctx: OperationContext, readable: Readable, writ
     if (verdict.path && !verdict.counting.some((c) => c.status === 'suggested')) continue;
     for (const f of verdict.files) if (!await readable(f)) continue next;
     if (verdict.path) for (const c of verdict.counting) if (!await writable(c.file_id)) continue next;
-    out.push({ subjectId: g.subject_id, predicate: g.predicate, value: g.object_value, verdict });
+    yield { subjectId: g.subject_id, predicate: g.predicate, value: g.object_value, verdict };
   }
-  return out;
 }
 
 /** Accept up to `limit` waiting facts the caller may decide. `more`: call again for the rest. */
 export async function applyWaiting(ctx: OperationContext, readable: Readable, writable: Readable, limit = AGREEMENT_BATCH) {
   const run = ulid();
   let applied = 0;
-  for (const c of await candidates(ctx, readable, writable)) {
+  for await (const c of eachCandidate(ctx, readable, writable)) {
     if (!c.verdict.path) continue;
     if (applied === limit) return { applied, more: true };
     if (await settle(ctx, c.subjectId, c.predicate, c.value, { enabled: true, run, verdict: c.verdict })) applied++;

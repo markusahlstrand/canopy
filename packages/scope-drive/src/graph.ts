@@ -1331,6 +1331,10 @@ export const graphHandlers = {
       );
       // This version, already decided: a re-run asks nothing new.
       if (same.some((s) => s.file_id === input.fileId && (s.version_id === input.versionId || s.decided_by?.startsWith('source:')))) continue;
+      // Made a suggestion again, this version's reading stays the one waiting: a re-run adds no second.
+      if (ctx.sql.query(`SELECT 1 FROM graph_claims WHERE file_id = ? AND version_id = ? AND subject_type = ? AND subject_id = ? AND predicate = ?
+          AND COALESCE(object_entity_id, '') = ? AND COALESCE(object_value, '') = ? AND decided_by LIKE 'reopened:%' LIMIT 1`,
+      [input.fileId, input.versionId, subjectType, subjectId, c.predicate, objectEntity ?? '', objectValue ?? '']).length) continue;
       // An automatic acceptance (`agreement.ts`) is not a decision to copy: the rule judges this reading itself.
       const peers = same.filter(s => !employerId(ctx,s) && s.decided_by !== AUTO_AGREED);
       const history: ClaimRow[] = [];
@@ -1604,6 +1608,12 @@ export const graphHandlers = {
         if (row.status !== 'accepted' || row.decided_by !== AUTO_AGREED) throw editConflict();
         ctx.sql.exec("UPDATE graph_claims SET status='suggested', decided_by=?, decided_at=? WHERE id=?",
           ['reopened:' + ctx.principal, ctx.now(), row.id]);
+        return {};
+      }
+      if (edit.action === 'confirmAutomatic') {
+        // The person's acceptance now; the other documents' automatic ones become its sources (`agreement.ts`).
+        if (row.status !== 'accepted' || row.decided_by !== AUTO_AGREED) throw editConflict();
+        ctx.sql.exec('UPDATE graph_claims SET decided_by=?, decided_at=? WHERE id=?', [ctx.principal, ctx.now(), row.id]);
         return {};
       }
       if (edit.action === 'undoEarlier') {

@@ -327,11 +327,18 @@ export function RemoveEntity({
   );
 }
 
-/** One click puts it back as a suggestion; it is then never accepted automatically again. */
+/**
+ * A fact accepted automatically: confirm it as a person's, or put it back as a suggestion, after
+ * which it is never accepted automatically again.
+ */
 export function NotAutomatic({ space, claim }: { space: Space; claim: GraphClaim }) {
   const { save, busy, status: saving } = useCorrection(space, claim.fileId);
   return (
     <div className="row">
+      <wa-button size="small" appearance="outlined" disabled={busy}
+        onClick={() => save({ action: 'confirmAutomatic', claimId: claim.id, expected: claim.editToken! }, 'Confirmed', () => {})}>
+        Confirm it
+      </wa-button>
       <wa-button size="small" appearance="outlined" disabled={busy}
         onClick={() => save({ action: 'notAutomatic', claimId: claim.id, expected: claim.editToken! }, 'Back to a suggestion', () => {})}>
         Make it a suggestion again

@@ -2164,9 +2164,40 @@ const operations = {
  * A fact accepted because documents agree holds only while they do (`agreement.ts`). After each
  * operation that can add, take away or contradict that evidence, the facts it may touch are settled
  * again: those a file states, or (`all`) every one accepted that way. A connected source's own
- * changes land through `land-source-change` and folder refreshes, so they are covered too.
+ * changes land one item at a time (`land-source-change`), and a change asked of it ends when the
+ * connector says so (`source-write-journal`): those settle only the files they changed (`changed`).
  */
-type Scope = (input: { fileId?: string; sourceFiles?: string[]; entityId?: string; mergeIds?: string[] }) => SettleScope;
+type Scope = (input: { fileId?: string; sourceFiles?: string[]; entityId?: string; mergeIds?: string[]; folderId?: string }, ctx: OperationContext) => SettleScope;
+// Every file in these folders and the folders below them.
+const filesWithin = (ctx: OperationContext, folders: string[]) => folders.length ? ctx.sql.query<{ id: string }>(
+  `SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id JOIN drive_folders m ON m.id IN (SELECT value FROM json_each(?))
+    WHERE d.id = m.id OR substr(d.path, 1, length(m.path) + 1) = m.path || '/'`, [JSON.stringify(folders)]).map((r) => r.id) : [];
+// Who may read a folder's files decides whether they count.
+const byFolder: Scope = (input, ctx) => ({ files: filesWithin(ctx, [input.folderId!]) });
+/**
+ * The files an operation changed, as its events name them: created, moved, restored, written or
+ * trashed, and every file in a folder that moved. One that changed nothing here settles nothing.
+ */
+const changed = 'changed' as const;
+const FILE_EVENTS = new Set(['drive.file-created', 'drive.file-renamed', 'drive.file-written', 'drive.file-trashed']);
+async function settleChanged(ctx: OperationContext, run: (ctx: OperationContext) => Promise<unknown>) {
+  const files = new Set<string>(), folders = new Set<string>();
+  const watched = new Proxy(ctx, {
+    get(target, key) {
+      if (key === 'emit') return (event: Parameters<OperationContext['emit']>[0]) => {
+        if (FILE_EVENTS.has(event.type) && event.entity?.entityType === 'file') files.add(event.entity.entityId);
+        if (event.type === 'drive.folder-renamed' && event.entity?.entityType === 'folder') folders.add(event.entity.entityId);
+        return target.emit(event);
+      };
+      const value = Reflect.get(target, key, target) as unknown;
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+  const out = await run(watched);
+  for (const id of filesWithin(ctx, [...folders])) files.add(id);
+  if (files.size) await settleAgreements(ctx, { files: [...files] });
+  return out;
+}
 const byFile: Scope = (input) => ({ files: [input.fileId!, ...(input.sourceFiles ?? [])] });
 // The entities and what they state, before and after: a removal, its undo, or a merge.
 const byEntity: Scope = (input) => ({ entities: [input.entityId!, ...(input.mergeIds ?? [])] });
@@ -2176,20 +2207,22 @@ const byEdit = ((input: { fileId: string; edit: { sources?: { fileId: string }[]
   files: [input.fileId, ...(input.edit.sources?.map((x) => x.fileId) ?? [])],
   entities: input.edit.destination ? [input.edit.destination] : [],
 })) as unknown as Scope;
-const settles: [keyof typeof operations, Scope][] = [
+const settles: [keyof typeof operations, Scope | typeof changed][] = [
   ['drive/record-graph-suggestions', byFile], ['drive/decide-graph-claims', byFile], ['drive/correct-graph-fact', byEdit],
   ['drive/merge-graph-entities', byEntity], ['drive/remove-graph-entity', byEntity],
   ['drive/trash-file', byFile], ['drive/restore-file', byFile], ['drive/move-file', byFile],
   ['drive/record-version', byFile], ['drive/restore-version', byFile],
   ['drive/move-folder', everything], ['drive/delete-folder', everything],
-  ['drive/land-source-change', everything], ['drive/settle-folder-refresh', everything],
+  ['drive/restrict-folder', byFolder], ['drive/settle-folder-refresh', everything],
+  ['drive/land-source-change', changed], ['drive/source-write-journal', changed],
   ['drive/create-contact', everything], ['drive/update-contact', everything], ['drive/delete-contact', everything],
 ];
 for (const [name, scope] of settles) {
   const run = operations[name] as unknown as (ctx: OperationContext, input: never) => Promise<unknown>;
   (operations as Record<string, unknown>)[name] = async (ctx: OperationContext, input: never) => {
+    if (scope === changed) return settleChanged(ctx, (watched) => run(watched, input));
     const out = await run(ctx, input);
-    await settleAgreements(ctx, scope(input));
+    await settleAgreements(ctx, scope(input, ctx));
     return out;
   };
 }
