@@ -2163,7 +2163,7 @@ const operations = {
 /**
  * A fact accepted because documents agree holds only while they do (`agreement.ts`). After each
  * operation that can add, take away or contradict that evidence, the facts it may touch are settled
- * again: those a file states, those a contact's card touches (`card`), or (`all`) every one accepted that way. A connected source's own
+ * again: those a file states, and those a contact's card touches (`card`). A connected source's own
  * changes land one item at a time (`land-source-change`), and a change asked of it ends when the
  * connector says so (`source-write-journal`): those settle only the files they changed (`changed`).
  */
@@ -2201,7 +2201,6 @@ async function settleChanged(ctx: OperationContext, run: (ctx: OperationContext)
 const byFile: Scope = (input) => ({ files: [input.fileId!, ...(input.sourceFiles ?? [])] });
 // The entities and what they state, before and after: a removal, its undo, or a merge.
 const byEntity: Scope = (input) => ({ entities: [input.entityId!, ...(input.mergeIds ?? [])] });
-const everything: Scope = () => 'all';
 // A contact's card, before and after: its phones and websites, its name and that name's namesakes (`contactReach`).
 const byCard = 'card' as const;
 // A correction, or moving identifiers between files and to another entity. An undo also settles every
@@ -2225,7 +2224,7 @@ const settles: [keyof typeof operations, Scope | typeof changed | typeof byCard]
   ['drive/merge-graph-entities', byEntity], ['drive/remove-graph-entity', byEntity],
   ['drive/trash-file', byFile], ['drive/restore-file', byFile], ['drive/move-file', byFile],
   ['drive/record-version', byFile], ['drive/restore-version', byFile],
-  ['drive/move-folder', byFolder], ['drive/delete-folder', everything],
+  ['drive/move-folder', byFolder], ['drive/delete-folder', changed],
   // Recording how a folder check went (`settle-folder-refresh`) changes no evidence: what the check landed settled file by file.
   ['drive/restrict-folder', byFolder],
   ['drive/land-source-change', changed], ['drive/source-write-journal', changed],

@@ -774,7 +774,7 @@ describe('the cost of showing it', () => {
     const prepare = db.prepare;
     let sweeps = 0;
     db.prepare = function (sql: string) {
-      if (sql.includes('SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims c WHERE decided_by = ?')) sweeps++;
+      if (sql.includes('WITH named(id) AS')) sweeps++;
       return prepare.call(this, sql);
     };
     try {
