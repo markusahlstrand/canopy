@@ -93,18 +93,20 @@ const restricted = (ctx: OperationContext) =>
 
 const collapse = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
 
-/** The current text of versions, read once per call: whether a quote is in it, and what makes two files copies. */
+/**
+ * Whether a quote is in a version's current text, and what makes two files copies (the hash of that
+ * text). Only the hash is kept for the call: the text is read for each check and let go, so a call that
+ * looks at thousands of documents never holds their text.
+ */
 export function textCache(ctx: OperationContext) {
-  const known = new Map<string, Promise<{ text: string; key: string } | null>>();
-  return (blob: string | null) => {
-    if (!blob) return Promise.resolve(null);
-    if (!known.has(blob)) known.set(blob, (async () => {
-      const body = ctx.sql.query<{ body: string }>('SELECT body FROM _substrat_search__attachment_text WHERE attachment_id = ?', [blob])[0]?.body;
-      if (!body?.trim()) return null;
-      const text = collapse(body);
-      return { text, key: await sha256(text) };
-    })());
-    return known.get(blob)!;
+  const keys = new Map<string, Promise<string>>();
+  return async (blob: string | null, quote: string) => {
+    if (!blob) return null;
+    const body = ctx.sql.query<{ body: string }>('SELECT body FROM _substrat_search__attachment_text WHERE attachment_id = ?', [blob])[0]?.body;
+    if (!body?.trim()) return null;
+    const text = collapse(body);
+    if (!keys.has(blob)) keys.set(blob, sha256(text));
+    return { found: !!quote && text.includes(collapse(quote)), key: await keys.get(blob)! };
   };
 }
 
@@ -154,8 +156,8 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
   for (const r of current) {
     if (seen.has(r.file_id)) continue;
     if ((r.confidence ?? 0) < MIN_CONFIDENCE) { misses.add('lowConfidence'); continue; }
-    const text = await texts(r.blob_ref);
-    if (!r.quote || !text || !text.text.includes(collapse(r.quote))) { misses.add('quoteNotFound'); continue; }
+    const text = await texts(r.blob_ref, r.quote ?? '');
+    if (!text?.found) { misses.add('quoteNotFound'); continue; }
     // A copy is the same document: the first of them (newest date) counts.
     seen.add(r.file_id);
     if (seen.has(text.key)) continue;
@@ -302,12 +304,16 @@ export async function candidates(ctx: OperationContext, readable: Readable, writ
 /** The same list one at a time, so a batch judges no more facts than it takes. */
 async function* eachCandidate(ctx: OperationContext, readable: Readable, writable: Readable): AsyncGenerator<Candidate> {
   const texts = textCache(ctx), away = restricted(ctx);
+  // Only facts still waiting somewhere that two or more documents give in their current version: one
+  // document alone never qualifies nor counts as a near miss (`supporting < 2`), so it is not read.
   const groups = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
-    `SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM graph_claims c
+    `SELECT c.subject_id, c.predicate, c.object_value FROM graph_claims c
       JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id AND f.state = 'live'
-      WHERE c.subject_type = 'entity' AND c.status = 'suggested' AND c.object_value IS NOT NULL
-        AND c.predicate IN (SELECT value FROM json_each(?)) AND ${retained('c.')}
-      ORDER BY c.subject_id, c.predicate, c.object_value`, [AUTO]);
+      WHERE c.subject_type = 'entity' AND c.object_value IS NOT NULL AND c.predicate IN (SELECT value FROM json_each(?)) AND ${retained('c.')}
+        AND (c.status = 'suggested' OR (c.status = 'accepted' AND c.decided_by IN (?, 'auto:matched')))
+      GROUP BY c.subject_id, c.predicate, c.object_value
+      HAVING COUNT(DISTINCT c.file_id) >= 2 AND SUM(c.status = 'suggested') > 0
+      ORDER BY c.subject_id, c.predicate, c.object_value`, [AUTO, AUTO_AGREED]);
   next: for (const g of groups) {
     const verdict = await evaluate(ctx, g.subject_id, g.predicate, g.object_value, texts, away);
     if (verdict.decided || verdict.supporting < 2) continue;
