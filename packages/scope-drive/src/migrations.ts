@@ -898,5 +898,6 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
     actor TEXT NOT NULL, at TEXT NOT NULL
   );
   CREATE INDEX graph_agreement_log_claim ON graph_agreement_log (claim_id);
+  CREATE INDEX graph_agreement_log_run ON graph_agreement_log (run_id);
   CREATE INDEX graph_claims_agreed ON graph_claims (predicate, object_value) WHERE decided_by = 'auto:agreed';` },
 ];

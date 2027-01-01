@@ -285,7 +285,7 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
 export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
   // A claim the undo itself put back as the rule's, from its receipt, when everything was put back since.
   for (const r of ctx.sql.query<{ claim_id: string }>(
-    `SELECT e.claim_id FROM graph_edits e JOIN graph_claims c ON c.id = e.claim_id
+    `SELECT e.claim_id FROM graph_edits e CROSS JOIN graph_claims c ON c.id = e.claim_id
       WHERE e.group_id = ? AND c.status = 'accepted' AND c.decided_by = ? AND NOT ${ROLE_KEPT('c.id')}`, [undoId, AUTO_AGREED]))
     ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [r.claim_id]);
   // Each withdrawal is taken back as if it never happened: the claim is what it was before it (the rule's,
@@ -293,7 +293,7 @@ export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
   // its history, put-backs included, is as before.
   const rows = ctx.sql.query<{ claim_id: string; step: number; before: string | null }>(
     `SELECT l.claim_id, l.rowid AS step, (SELECT p.action FROM graph_agreement_log p WHERE p.claim_id = l.claim_id AND p.rowid < l.rowid
-        ORDER BY p.rowid DESC LIMIT 1) AS before FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id
+        ORDER BY p.rowid DESC LIMIT 1) AS before FROM graph_agreement_log l CROSS JOIN graph_claims c ON c.id = l.claim_id
       WHERE l.run_id = ? AND l.action = 'withdrawn' AND c.status = 'suggested' AND c.decided_by IS NULL
         AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid)
         AND ${ROLE_KEPT('c.id')}`, [undoId]);
@@ -306,7 +306,7 @@ export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
   // A reading released because the person's acceptance it took went with this decision takes it again,
   // also when the same pass then accepted it as the rule's own; nothing else happened to it since.
   for (const r of ctx.sql.query<{ claim_id: string; step: number }>(
-    `SELECT l.claim_id, l.rowid AS step FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id
+    `SELECT l.claim_id, l.rowid AS step FROM graph_agreement_log l CROSS JOIN graph_claims c ON c.id = l.claim_id
       WHERE l.run_id = ? AND l.action = 'released'
         AND ((c.status = 'suggested' AND c.decided_by IS NULL) OR (c.status = 'accepted' AND c.decided_by = ?))
         AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid AND (m.run_id <> l.run_id OR m.action <> 'accepted'))`,
@@ -374,17 +374,14 @@ export async function settle(ctx: OperationContext, subjectId: string, predicate
   return accepted;
 }
 
-export type SettleScope = { files?: string[]; entities?: string[]; values?: { predicate: string; value: string }[] } | 'all';
+export type SettleScope = { files?: string[]; entities?: string[]; values?: { predicate: string; value: string }[] };
 
 /**
  * After something that may add or take away evidence: settle every phone and website fact of the
- * subjects these files say anything about (their identity may have changed too) and of these
- * entities, or every automatic acceptance (`all`). Off, only facts already accepted automatically
- * are looked at, since nothing is accepted.
- */
-/**
- * `run` names the pass in the log: the settle right after an undoable decision takes that decision's
- * undo id, so undoing it can give back what this pass withdrew (`restoreWithdrawn`).
+ * subjects these files say anything about (their identity may have changed too), of these entities
+ * and with these values. Off, only facts already accepted automatically are looked at, since nothing
+ * is accepted. `run` names the pass in the log: the settle right after an undoable decision takes that
+ * decision's undo id, so undoing it can give back what this pass withdrew (`restoreWithdrawn`).
  */
 export async function settleAgreements(ctx: OperationContext, scope: SettleScope, run = ulid()) {
   const enabled = agreementOn(ctx);
@@ -392,27 +389,26 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
   // The claim itself is tested: every claim of a fact is visited and facts come out once, so the automatic
   // one selects its fact, in one pass over the readings (never the fact's other readings for each).
   const agreedOnly = enabled ? '' : `AND (c.decided_by = '${AUTO_AGREED}' OR (c.decided_by = 'auto:matched' AND ${HANDED_OVER('c.id')}))`;
-  const groups = scope === 'all'
-    ? ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
-      `SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims c WHERE decided_by = ? OR (decided_by = 'auto:matched' AND ${HANDED_OVER('c.id')})`, [AUTO_AGREED])
-    : ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
+  // Each step starts from what it is given and goes by an index (\`CROSS JOIN\` keeps that order, and \`+\`
+  // keeps a column's weak index out): never a pass over every claim or entity of the space.
+  const groups = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
       `WITH named(id) AS (
-          SELECT subject_id FROM graph_claims WHERE subject_type = 'entity' AND file_id IN (SELECT value FROM json_each(?))
+          SELECT subject_id FROM graph_claims WHERE +subject_type = 'entity' AND file_id IN (SELECT value FROM json_each(?))
           UNION SELECT object_entity_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND file_id IN (SELECT value FROM json_each(?))
           UNION SELECT value FROM json_each(?)
           -- Whoever else these files' identifiers are said of, in any file: whom it is about may have changed for them.
-          UNION SELECT o.subject_id FROM graph_claims t JOIN graph_claims o ON o.predicate = t.predicate AND o.object_value = t.object_value
-            WHERE t.file_id IN (SELECT value FROM json_each(?)) AND t.predicate IN (SELECT value FROM json_each(?)) AND o.subject_type = 'entity'),
+          UNION SELECT o.subject_id FROM graph_claims t CROSS JOIN graph_claims o ON o.predicate = t.predicate AND o.object_value = t.object_value
+            WHERE t.file_id IN (SELECT value FROM json_each(?)) AND t.predicate IN (SELECT value FROM json_each(?)) AND +o.subject_type = 'entity'),
         -- And their namesakes: one that appears, goes or is merged away decides whether it is clear whom a fact is about.
-        touched(id) AS (SELECT id FROM named UNION SELECT e2.id FROM named n JOIN graph_entities e1 ON e1.id = n.id
-          JOIN graph_entities e2 ON e2.type = e1.type AND e2.name_key = e1.name_key AND e2.id <> e1.id),
+        touched(id) AS (SELECT id FROM named UNION SELECT e2.id FROM named n CROSS JOIN graph_entities e1 ON e1.id = n.id
+          CROSS JOIN graph_entities e2 ON e2.type = e1.type AND e2.name_key = e1.name_key AND e2.id <> e1.id),
         valued(predicate, object_value) AS (
-          SELECT DISTINCT c.predicate, c.object_value FROM graph_claims c WHERE c.subject_type = 'entity' AND c.object_value IS NOT NULL
-            AND c.predicate IN (SELECT value FROM json_each(?)) AND c.subject_id IN (SELECT id FROM touched)
+          SELECT DISTINCT c.predicate, c.object_value FROM touched x CROSS JOIN graph_claims c ON c.subject_type = 'entity' AND c.subject_id = x.id
+            WHERE c.object_value IS NOT NULL AND c.predicate IN (SELECT value FROM json_each(?))
           UNION SELECT json_extract(value, '$.predicate'), json_extract(value, '$.value') FROM json_each(?))
         -- Every subject a touched value is said of: a new reading for one can contradict another.
-        SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM graph_claims c JOIN valued v
-          ON v.predicate = c.predicate AND v.object_value = c.object_value WHERE c.subject_type = 'entity' ${agreedOnly}`,
+        SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM valued v CROSS JOIN graph_claims c
+          ON c.predicate = v.predicate AND c.object_value = v.object_value WHERE +c.subject_type = 'entity' ${agreedOnly}`,
       [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []),
         JSON.stringify(scope.files ?? []), HELD, AUTO, JSON.stringify(scope.values ?? [])]);
   if (!groups.length) return;
@@ -440,10 +436,11 @@ async function* eachCandidate(ctx: OperationContext, readable: Readable, writabl
   // Only facts still waiting somewhere that two or more documents give in their current version: one
   // document alone never qualifies nor counts as a near miss (`supporting < 2`), so it is not read.
   const groups = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
-    `SELECT c.subject_id, c.predicate, c.object_value FROM graph_claims c
-      JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id AND f.state = 'live'
-      WHERE c.subject_type = 'entity' AND c.object_value IS NOT NULL AND c.predicate IN (SELECT value FROM json_each(?)) AND ${retained('c.')}
-        AND (c.status = 'suggested' OR (c.status = 'accepted' AND c.decided_by IN (?, 'auto:matched', 'auto:corroborates')))
+    // From the phone and website readings by their index, never every claim or file of the space.
+    `SELECT c.subject_id, c.predicate, c.object_value FROM json_each(?) p CROSS JOIN graph_claims c ON c.predicate = p.value
+      CROSS JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id AND f.state = 'live'
+      WHERE +c.subject_type = 'entity' AND c.object_value IS NOT NULL AND ${retained('c.')}
+        AND (+c.status = 'suggested' OR (+c.status = 'accepted' AND c.decided_by IN (?, 'auto:matched', 'auto:corroborates')))
       GROUP BY c.subject_id, c.predicate, c.object_value
       -- Or a reading that took a person's acceptance as its own, in case that acceptance is gone (\`inherited\`).
       HAVING (COUNT(DISTINCT c.file_id) >= 2 AND SUM(c.status = 'suggested') > 0) OR SUM(c.decided_by = 'auto:corroborates') > 0
@@ -476,8 +473,9 @@ export async function applyWaiting(ctx: OperationContext, readable: Readable, wr
 export function revertAll(ctx: OperationContext, limit = AGREEMENT_BATCH) {
   const run = ulid();
   const facts = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
-    `SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims WHERE status = 'accepted' AND decided_by = ?
-      ORDER BY subject_id, predicate, object_value LIMIT ?`, [AUTO_AGREED, limit + 1]);
+    // By the index of automatic acceptances (\`graph_claims_agreed\`, whose condition is written out to match).
+    `SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims WHERE +status = 'accepted' AND decided_by = '${AUTO_AGREED}'
+      ORDER BY subject_id, predicate, object_value LIMIT ?`, [limit + 1]);
   for (const f of facts.slice(0, limit)) {
     for (const r of ctx.sql.query<{ id: string }>(`SELECT id FROM graph_claims WHERE subject_id = ? AND predicate = ? AND object_value = ?
       AND status = 'accepted' AND decided_by = ?`, [f.subject_id, f.predicate, f.object_value, AUTO_AGREED])) {
@@ -576,8 +574,9 @@ export const agreementHandlers = {
     let acceptedNow = 0;
     const agreed = new Map<string, string[]>();
     for (const r of ctx.sql.query<{ subject_id: string; predicate: string; object_value: string; file_id: string }>(
-      `SELECT c.subject_id, c.predicate, c.object_value, c.file_id FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
-        WHERE c.status = 'accepted' AND c.decided_by = ? AND f.state = 'live'`, [AUTO_AGREED])) {
+      // From the index of automatic acceptances, never every live file.
+      `SELECT c.subject_id, c.predicate, c.object_value, c.file_id FROM graph_claims c CROSS JOIN drive_files f ON f.id = c.file_id
+        WHERE +c.status = 'accepted' AND c.decided_by = '${AUTO_AGREED}' AND +f.state = 'live'`)) {
       const key = JSON.stringify([r.subject_id, r.predicate, r.object_value]);
       agreed.set(key, [...(agreed.get(key) ?? []), r.file_id]);
     }
