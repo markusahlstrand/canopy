@@ -2202,11 +2202,19 @@ const byFile: Scope = (input) => ({ files: [input.fileId!, ...(input.sourceFiles
 // The entities and what they state, before and after: a removal, its undo, or a merge.
 const byEntity: Scope = (input) => ({ entities: [input.entityId!, ...(input.mergeIds ?? [])] });
 const everything: Scope = () => 'all';
-// A correction, or moving identifiers between files and to another entity.
-const byEdit = ((input: { fileId: string; edit: { sources?: { fileId: string }[]; destination?: string } }) => ({
-  files: [input.fileId, ...(input.edit.sources?.map((x) => x.fileId) ?? [])],
-  entities: input.edit.destination ? [input.edit.destination] : [],
-})) as unknown as Scope;
+// A correction, or moving identifiers between files and to another entity. An undo also settles every
+// file and subject its journal group names, before and after: the claim it takes back may be the only
+// one that named them in the file it is undone from.
+const byEdit = ((input: { fileId: string; edit: { action: string; sources?: { fileId: string }[]; destination?: string; groupId?: string } }, ctx: OperationContext) => {
+  const undone = input.edit.action === 'undo' ? ctx.sql.query<{ file: string | null; subject: string | null; object: string | null }>(
+    `SELECT json_extract(j.value, '$.file_id') AS file, json_extract(j.value, '$.subject_id') AS subject, json_extract(j.value, '$.object_entity_id') AS object
+      FROM graph_edits e, json_each(json_array(json(COALESCE(e.before_json, 'null')), json(e.after_json))) j WHERE e.group_id = ?`, [input.edit.groupId ?? '']) : [];
+  const some = (xs: (string | null)[]) => xs.filter((x): x is string => !!x);
+  return {
+    files: [input.fileId, ...(input.edit.sources?.map((x) => x.fileId) ?? []), ...some(undone.map((r) => r.file))],
+    entities: [...(input.edit.destination ? [input.edit.destination] : []), ...some(undone.flatMap((r) => [r.subject, r.object]))],
+  };
+}) as unknown as Scope;
 const settles: [keyof typeof operations, Scope | typeof changed][] = [
   ['drive/record-graph-suggestions', byFile], ['drive/decide-graph-claims', byFile], ['drive/correct-graph-fact', byEdit],
   ['drive/merge-graph-entities', byEntity], ['drive/remove-graph-entity', byEntity],

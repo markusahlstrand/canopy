@@ -229,6 +229,32 @@ describe('the rule', () => {
     expect(w.statuses()).toEqual(Array(3).fill('suggested'));
   });
 
+  it('goes back when a tax number it shares is confirmed for someone else, in another document', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc({ name: 'Calm Harbour Inn' }); await w.doc({ name: 'Calm Harbour Inn' }); await w.doc({ name: 'Calm Harbour Inn' });
+    expect(w.statuses()).toEqual(Array(3).fill('accepted'));
+    const vat = { predicate: 'vatID', value: 'ESB12345674', quote: 'VAT ESB12345674' };
+    const a = await w.doc({ name: 'Bright Tiles Ltd', ...vat });
+    await w.doc({ name: 'Calm Harbour Inn', ...vat });
+    const [held] = (await w.fileGraph(a.id)).filter((c) => c.predicate === 'vatID');
+    await w.human.invoke('drive/decide-graph-claims', { fileId: a.id, claimIds: [held!.id], decision: 'accept' });
+    expect(w.claims('vatID').map((c) => [c.name, c.status])).toEqual([['Bright Tiles Ltd', 'accepted'], ['Calm Harbour Inn', 'superseded']]);
+    expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+  });
+
+  it('goes back when a namesake appears through another document, and comes back when it goes', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc({ name: 'Calm Harbour Inn' }); await w.doc({ name: 'Calm Harbour Inn' }); await w.doc({ name: 'Calm Harbour Inn' });
+    const other = await w.doc({ name: 'Bright Tiles Ltd', value: '+34 699 000 111' });
+    const added = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: other.id, edit: { action: 'add', versionId: other.versionId,
+      fact: { subject: { kind: 'new', type: 'Organization', name: 'Calm Harbour Inn' }, predicate: 'url', object: { kind: 'value', value: 'https://calmharbour.example' }, validTime: null } } });
+    expect(w.statuses().filter((x) => x === 'accepted')).toHaveLength(0);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: other.id, edit: { action: 'undo', groupId: added.undoId } });
+    expect(w.claims().filter((c) => c.name === 'Calm Harbour Inn').map((c) => c.status)).toEqual(Array(3).fill('accepted'));
+  });
+
   it('never accepts a bank account, an email, a VAT number or an address, however many documents agree', async () => {
     const w = await world();
     await on(w);
@@ -313,6 +339,32 @@ describe('shown and undone', () => {
     await w.record(first, {}, '2023-02-11');
     expect(w.claims().filter((c) => c.file_id === first.id)).toHaveLength(1);
     expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+  });
+
+  it('a person adding the same fact, undone, leaves it accepted automatically as before', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc(); await w.doc(); await w.doc();
+    const other = await w.doc({ name: 'Calm Harbour Inn', value: '+34 699 000 111' });
+    const subject = (w.db().prepare("SELECT id FROM graph_entities WHERE name = 'Bright Tiles Ltd'").get() as { id: string }).id;
+    const added = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: other.id, edit: { action: 'add', versionId: other.versionId,
+      fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: PHONE }, validTime: null } } });
+    expect(w.claims().filter((c) => c.name === 'Bright Tiles Ltd').map((c) => c.decided_by)).toEqual(['auto:matched', 'auto:matched', 'auto:matched', expect.not.stringContaining(':')]);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: other.id, edit: { action: 'undo', groupId: added.undoId } });
+    expect(w.claims().filter((c) => c.name === 'Bright Tiles Ltd').map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
+  });
+
+  it('a person changing one reading, undone, leaves it accepted automatically as before', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const subject = claim.subject.kind === 'entity' ? claim.subject.entity.id : '';
+    const changed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'change', versionId: first.versionId, claimId: claim.id,
+      expected: claim.editToken, fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: PHONE }, validTime: '2020-05-05' } } });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: changed.undoId } });
+    expect(w.claims().filter((c) => c.status === 'accepted').map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
   });
 
   it('a person accepting it wins: the automatic mark goes', async () => {
