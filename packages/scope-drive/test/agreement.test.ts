@@ -734,6 +734,21 @@ describe('the cost of showing it', () => {
     expect(reads).toBe(1);
   });
 
+  it('with the rule off, settling a document reads each reading of a fact once, never the fact\'s other readings per reading', async () => {
+    const w = await world();
+    const db = w.db() as unknown as { prepare: (sql: string) => { all: (...a: unknown[]) => { detail: string }[] } };
+    const prepare = db.prepare;
+    const seen: string[] = [];
+    db.prepare = function (sql: string) {
+      if (sql.includes('WITH named(id) AS')) seen.push(sql);
+      return prepare.call(this, sql);
+    };
+    try { for (let i = 0; i < 3; i++) await w.doc(); } finally { db.prepare = prepare; }
+    expect(seen.length).toBeGreaterThan(0);
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${seen[0]}`).all(...Array(seen[0]!.split('?').length - 1).fill('[]')).map((r) => r.detail);
+    expect(plan.filter((d) => /^SEARCH a\b/.test(d))).toEqual([]);
+  });
+
   it('recording how a folder check went settles nothing: it changes no evidence', async () => {
     const w = await world();
     await on(w);
