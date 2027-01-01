@@ -730,6 +730,45 @@ describe('a connected source', () => {
   });
 });
 
+describe('the cost of showing it', () => {
+  it('a profile works out how many documents carry an automatic fact once per fact, not once per reading', async () => {
+    const w = await world();
+    await on(w);
+    for (let i = 0; i < 5; i++) await w.doc();
+    const subject = (w.db().prepare("SELECT subject_id FROM graph_claims WHERE predicate = 'telephone' LIMIT 1").get() as { subject_id: string }).subject_id;
+    // Counted where the space's database prepares it: the query that reads every accepted reading of the fact.
+    const db = w.db() as unknown as { prepare: (sql: string) => unknown };
+    const prepare = db.prepare;
+    let reads = 0;
+    db.prepare = function (sql: string) {
+      if (sql.includes('SELECT c.file_id, c.valid_time FROM graph_claims c JOIN drive_files f')) reads++;
+      return prepare.call(this, sql);
+    };
+    try {
+      await w.human.invoke('drive/graph-entity', { entityId: subject, profile: true });
+    } finally { db.prepare = prepare; }
+    expect(w.statuses()).toEqual(Array(5).fill('accepted'));
+    expect(reads).toBe(1);
+  });
+
+  it('recording how a folder check went settles nothing: it changes no evidence', async () => {
+    const w = await world();
+    await on(w);
+    for (let i = 0; i < 3; i++) await w.doc();
+    const db = w.db() as unknown as { prepare: (sql: string) => unknown };
+    const prepare = db.prepare;
+    let sweeps = 0;
+    db.prepare = function (sql: string) {
+      if (sql.includes('SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims c WHERE decided_by = ?')) sweeps++;
+      return prepare.call(this, sql);
+    };
+    try {
+      await w.human.invoke('drive/settle-folder-refresh', { folderId: w.shared.id, outcome: 'checked' });
+    } finally { db.prepare = prepare; }
+    expect(sweeps).toBe(0);
+  });
+});
+
 describe('the preview', () => {
   it('counts exactly what turning on accepts, by way and predicate, with examples and near misses', async () => {
     const w = await world();
