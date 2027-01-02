@@ -4,8 +4,9 @@
  *
  * Rules that keep it trustworthy:
  *
- *  - **Claims, not facts.** A model reading becomes a `suggested` claim. Only a person makes it
- *    `accepted`. Nothing is overwritten: a newer one-value claim *supersedes* the older one,
+ *  - **Claims, not facts.** A model reading becomes a `suggested` claim. A person makes it `accepted`,
+ *    or, for contact details alone, documents that plainly say it do (`src/certain.ts`), which can be
+ *    undone. Nothing is overwritten: a newer one-value claim *supersedes* the older one,
  *    which stays as history.
  *  - **The vocabulary is closed.** A predicate, entity type or value the vocabulary does not
  *    know is dropped here, whatever the caller sent. A value with a bad checksum is a misread
@@ -32,13 +33,14 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { distinctPeople, holdersReadable, humanProof, identifierInfo, ownership, settleIdentifiers } from './identifier.js';
 import { addressBook } from './address-book.js';
+import { askedAlready, confirmCertain } from './certain.js';
 import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
 import { awayFrom, driveCheck, fileReader, filesOutside, hiddenFolders, reader, seenFrom, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
+  allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, placeSaidAgain, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
   type driveOperations, type ManualFact, type EntityType, type GraphClaim, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
@@ -386,7 +388,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const hidden = hiddenBy.get(person) ?? new Set<string>();
     const { prior, matching } = mode === 'profile' ? { prior: [], matching: [] } : currentEvidence(ctx, row, addressGroup?.spellings, undefined, hidden);
     const match = await matchState(matching, readable);
-    const matchUndoId = editable && row.version_id === head && (row.decided_by === 'auto:matched' || row.decided_by === 'auto:same')
+    const matchUndoId = editable && row.version_id === head && ['auto:matched', 'auto:same', 'auto:certain'].includes(row.decided_by ?? '')
       ? ctx.sql.query<{ group_id: string }>(
         "SELECT group_id FROM graph_edits WHERE file_id=? AND claim_id=? AND actor=? AND action='match' AND undone_at IS NULL",
         [row.file_id, row.id, ctx.principal])[0]?.group_id : undefined;
@@ -488,7 +490,16 @@ export function reviewPolicy(ctx: OperationContext, readable = readability(ctx))
       (c.predicate === 'jobTitle' && documentRole(c.object_value ?? '')) ||
       (c.predicate === 'location' && !!c.object_entity_id && await geographic(c.object_entity_id)));
   }
-  return { geographic, skip };
+  /** For the queue alone: nothing in it to decide. The document still shows it. */
+  async function saysNothingNew(c: ClaimRow) {
+    if (c.status !== 'suggested' || c.subject_type !== 'entity' || !c.object_value) return false;
+    if (c.predicate === 'address') {
+      const subject = canonicalEntity(ctx, c.subject_id);
+      if (subject?.type === 'Place' && placeSaidAgain(subject.name, c.object_value)) return true;
+    }
+    return askedAlready(ctx, c, retained('c.'), readable);
+  }
+  return { geographic, skip, saysNothingNew };
 }
 
 async function fileClaims(ctx: OperationContext, fileId: string, currentVersion: string) {
@@ -675,7 +686,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       after.assignment.evidence_claim_id = actual.assignment.evidence_claim_id;
     // Merges move endpoints in place. Undoing an earlier decision restores only
     // decision fields and must keep the new canonical endpoints.
-    if (after.decided_by === 'earlier:' + ctx.principal || after.decided_by === 'auto:matched' || after.decided_by === 'auto:same' ||
+    if (after.decided_by === 'earlier:' + ctx.principal || ['auto:matched', 'auto:same', 'auto:certain'].includes(after.decided_by ?? '') ||
         (earlierId && after.decided_by === 'auto:earlier')) {
       if (current.status !== after.status || current.decided_by !== after.decided_by ||
           current.decided_at !== after.decided_at || current.version_id !== after.version_id) {
@@ -1406,6 +1417,8 @@ export const graphHandlers = {
     pruneEntities(ctx);
     const policy = reviewPolicy(ctx);
     for (const id of locations) if (!await policy.geographic(id)) suggested++;
+    const certain = await confirmCertain(ctx, resolved.values(), callerReads, retained('c.'), (before) => { journal(ctx, 'match', before); });
+    suggested = Math.max(0, suggested - certain.filter((c) => c.file_id === input.fileId).length);
     return { suggested, corroborated, dropped, entities: created };
   },
 
@@ -1875,7 +1888,7 @@ export const graphHandlers = {
       );
       for (const row of rows) {
         if (out.length === limit) break;
-        if (await readable(row.file_id) && !await policy.skip(row)) out.push(row);
+        if (await readable(row.file_id) && !await policy.skip(row) && !await policy.saysNothingNew(row)) out.push(row);
       }
       if (rows.length < page) break;
     }

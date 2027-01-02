@@ -33,6 +33,7 @@ export * from './flows.js';
 export * from './flow-graph.js';
 export * from './ontology.js';
 export * from './addresses.js';
+export * from './certain.js';
 export * from './graph.js';
 export * from './memory-search.js';
 import { memorySearchInput, memorySearchResult } from './memory-search.js';
