@@ -75,3 +75,37 @@ test('a choice that is not saved is not shown as made', async ({ page }) => {
   await expect(section(page).getByRole('alert')).toHaveText('Not now. Try again.');
   await expect(choice(page, 'Read')).toBeChecked();
 });
+
+test('a lookup begun while a choice is being saved does not put the old one back', async ({ page }) => {
+  await signIn(page);
+  let lookups = 0;
+  const hold = () => {
+    let open = () => {};
+    return { until: new Promise<void>((done) => (open = done)), open: () => open() };
+  };
+  const save = hold();
+  const late = hold();
+  await page.route('**/api/messages/assistants', async (r) => {
+    if (r.request().method() === 'PUT') {
+      await save.until;
+      return r.fulfill({ json: { access: 'act' } });
+    }
+    if (++lookups > 1) await late.until;
+    return r.fulfill({ json: { access: 'off' } });
+  });
+  await page.goto('/settings/connections');
+  await expect(choice(page, 'Off')).toBeChecked();
+  const before = lookups;
+  await choice(page, 'Read and act').click();
+  const tabs = page.getByRole('navigation', { name: 'Settings' });
+  await tabs.getByRole('link', { name: 'Appearance' }).click();
+  await tabs.getByRole('link', { name: 'Connections' }).click();
+  await expect.poll(() => lookups).toBeGreaterThan(before);
+  save.open();
+  await expect(section(page).getByRole('status')).toHaveText('Saved.');
+  const answered = page.waitForResponse((r) => r.url().endsWith('/api/messages/assistants') && r.request().method() === 'GET');
+  late.open();
+  await (await answered).finished();
+  await page.waitForTimeout(200);
+  await expect(choice(page, 'Read and act')).toBeChecked();
+});

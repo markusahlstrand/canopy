@@ -24,7 +24,7 @@ export function Assistants() {
     let left = false;
     const began = saves.current;
     getInboxAssistants().then(
-      // One begun before a save may be older than it.
+      // One begun before or during a save may be older than it.
       (now) => !left && began === saves.current && (set(now.access), fail('')),
       (e) => !left && fail(why(e)),
     );
@@ -36,7 +36,9 @@ export function Assistants() {
     fail('');
     say('');
     try {
-      set((await setInboxAssistants(wanted)).access);
+      const saved = await setInboxAssistants(wanted);
+      saves.current++;
+      set(saved.access);
       say('Saved.');
     } catch (e) {
       fail(why(e));
