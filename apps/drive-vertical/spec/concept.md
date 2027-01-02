@@ -260,7 +260,9 @@ expensive later.
   sent on to a source up to 50 MB. An S3 space takes larger ones straight from the app. Text edits are
   limited to 200,000 characters.
 - Document AI is off until an administrator turns it on. It never overwrites a label or
-  description a person wrote, and never reads `.locked` files.
+  description a person wrote, and never reads encrypted files (`.age`, `.locked`).
+- A file encrypted before it came is recognised and left alone: Canopy cannot show or search what is in
+  it, and says so. It has to stay encrypted, and its name goes on saying that it is.
 - The assistant can only read. It reaches exactly what the person could, in every space
   they can enter, and keeps no conversation history.
 - Offline mode is view-only: metadata, plus folders a person pins for offline use.

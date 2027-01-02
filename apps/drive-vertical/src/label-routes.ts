@@ -1,7 +1,7 @@
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { isLockedName } from './editable-text.js';
+import { isSealed } from '@canopy/scope-drive/spec/model';
 
 export interface LabelScope {
   invoke<T>(operation: string, input?: Record<string, unknown>): Promise<T>;
@@ -36,7 +36,7 @@ export interface LabelResult {
   next?: string;
 }
 
-interface SubtreeEntry { id: string; name: string; labels: string[] }
+interface SubtreeEntry { id: string; name: string; labels: string[]; mime?: string | null }
 
 /**
  * Document AI on request, from a file's or folder's menu.
@@ -58,11 +58,11 @@ export function mountLabel<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     if (why) throw new HTTPException(409, { message: why });
 
     if ('fileId' in parsed.data) {
-      const { file, canWrite } = await access.scope.invoke<{ file: { id: string; name: string }; canWrite: boolean }>(
+      const { file, version, canWrite } = await access.scope.invoke<{ file: { id: string; name: string }; version?: { mime: string } | null; canWrite: boolean }>(
         'drive/get-file', { fileId: parsed.data.fileId },
       );
       if (!canWrite) throw new HTTPException(403, { message: 'You can’t change this file’s details.' });
-      if (isLockedName(file.name)) throw new HTTPException(409, { message: 'This file is encrypted, so its text can’t be read.' });
+      if (isSealed(file.name, version?.mime)) throw new HTTPException(409, { message: 'This file is encrypted, so its text can’t be read.' });
       await access.queue([file]);
       return c.json({ queued: 1, skipped: 0, more: false } satisfies LabelResult, 202);
     }
@@ -79,7 +79,7 @@ export function mountLabel<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
         'drive/list-subtree-files', { folderId, limit: PAGE, ...(after ? { after } : {}) },
       );
       for (const entry of page.entries) {
-        if (isLockedName(entry.name) || (!relabel && entry.labels.length > 0)) skipped++;
+        if (isSealed(entry.name, entry.mime) || (!relabel && entry.labels.length > 0)) skipped++;
         else if (picked.length < LABEL_FOLDER_MAX) picked.push(entry);
         else more = true;
       }

@@ -53,7 +53,7 @@ export function Names({ file, children }: { file: File; children?: ReactNode }) 
   );
 }
 /** A search result: the name first, the date to the right, and which space it is in. */
-export function Row({ space, file }: { space: Space; file: File }) {
+export function Row({ space, file }: { space: Space; file: File & { mime?: string | null } }) {
   const target = useDocPanel()?.target;
   return (
     <div className="item">
@@ -63,7 +63,7 @@ export function Row({ space, file }: { space: Space; file: File }) {
           source={{ fileId: file.id }}
           current={target?.space === space.site.slug && target.fileId === file.id}
         >
-          <DocumentIcon name={file.name} />
+          <DocumentIcon name={file.name} mime={file.mime} />
           <Names file={file} />
         </DocLink>
       </div>

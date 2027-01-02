@@ -23,10 +23,9 @@ import { errorCodeOf } from '@substrat-run/contracts';
 import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import type { ModelAttribution, ModelHost } from '@substrat-run/vertical-host/model';
 import { reportUsage } from './model-usage.js';
-import { ENTITY_TYPES, predicateById, PREDICATES, type GraphExtraction } from '@canopy/scope-drive/spec/model';
+import { ENTITY_TYPES, isSealed, predicateById, PREDICATES, type GraphExtraction } from '@canopy/scope-drive/spec/model';
 import { ANSWER_TOKENS, MAX_TEXT_CHARS, TEXT_WAIT_RETRY } from './document-ai.js';
 import { fenceSafe, firstObject } from './model-text.js';
-import { isLockedName } from './editable-text.js';
 
 export const EXTRACT_ENTITIES_JOB = 'extract-entities';
 /** The job instance a manual run of a file goes under — beside its automatic one. */
@@ -281,9 +280,9 @@ export function extractEntitiesJob(deps: ExtractDeps): JobHandler {
       | { versionId: string; extraction: NonNullable<ReturnType<typeof parseExtraction>> };
     const analysis = await pass.step(`analyse:${round}`, async (): Promise<Analysis> => {
       try {
-        const { file, canWrite } = await scope.invoke<{ file: { name: string }; canWrite: boolean }>('drive/get-file', { fileId: payload.fileId });
+        const { file, version, canWrite } = await scope.invoke<{ file: { name: string }; version?: { mime: string } | null; canWrite: boolean }>('drive/get-file', { fileId: payload.fileId });
         if (!canWrite) return { skip: 'read-only' };
-        if (isLockedName(file.name)) return { skip: 'no-text' };
+        if (isSealed(file.name, version?.mime)) return { skip: 'no-text' };
         const excerpt = await scope.invoke<{ versionId: string; text: string } | null>(
           'drive/file-text-excerpt', { fileId: payload.fileId, maxChars: MAX_TEXT_CHARS },
         );

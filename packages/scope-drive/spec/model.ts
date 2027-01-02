@@ -37,6 +37,7 @@ export * from './graph.js';
 export * from './memory-search.js';
 import { memorySearchInput, memorySearchResult } from './memory-search.js';
 export * from './names.js';
+export * from './sealed.js';
 import { manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import {
@@ -944,11 +945,11 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
      */
     input: z.object({ folderId: z.string(), names: z.enum(['better', 'original']).optional(), by: z.enum(['size']).optional() }),
     /**
-     * With what a list shows beside the name: `size` as above, and who saved the current version. `added_by_label` is
+     * With what a list shows beside the name: `size` as above, the current version's type, and who saved it. `added_by_label` is
      * null where that is not one of the space's people, as for what a source or forwarded mail brought.
      */
     output: driveEntities.file.fields.extend({
-      size: z.number().nullable(), added_by: z.string().nullable(), added_by_label: z.string().nullable(),
+      size: z.number().nullable(), mime: z.string().nullable(), added_by: z.string().nullable(), added_by_label: z.string().nullable(),
     }),
     // K-41: a read declares the columns a caller may sort and filter by, and the
     // kernel builds the index behind them. `folder_id` is the filter this read is,
@@ -958,7 +959,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     },
     http: { method: 'GET', path: '/folders/{folderId}/files' },
     // Authored, not derived: it returns live files only, so Trash stays out of the listing, it orders by the
-    // shown name or the size when asked to, and it says each file's size and who added it.
+    // shown name or the size when asked to, and it says each file's size and type and who added it.
   },
 
   'drive/create-folder': {
@@ -2690,6 +2691,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
           /** Which index matched — the UI says "in the name" or "in the document". */
           via: z.enum(['name', 'content', 'metadata']),
           snippet: z.string().nullable(),
+          /** Of the current version, null for a file with nothing in it yet. */
+          mime: z.string().nullable(),
         }),
       ),
     }),

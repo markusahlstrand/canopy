@@ -23,7 +23,8 @@ import { errorCodeOf } from '@substrat-run/contracts';
 import { isSizedByteStream, type ByteBody } from '@substrat-run/kernel';
 import { connectorOf, sourceAbilities } from './connector-list.js';
 import { sendOnward } from './source-sends.js';
-import { segment } from '@canopy/scope-drive/spec/model';
+import { AGE_TYPE, notSealed, sealedEnding, segment, startsAsAge } from '@canopy/scope-drive/spec/model';
+import { refuseNotSealed, letGo } from './sealed-bytes.js';
 import { peek, takeUpload } from './upload-limit.js';
 
 /** What one upload needs in one space, as the caller there. */
@@ -60,7 +61,7 @@ export interface UploadOutcome {
  */
 export async function uploadToFolder(
   target: UploadTarget,
-  input: {
+  asked: {
     folderId: string;
     name: string;
     mime: string;
@@ -72,15 +73,30 @@ export async function uploadToFolder(
     existing: 'version' | 'refuse' | 'keep';
   },
 ): Promise<UploadOutcome> {
+  // As the drive keeps a name (`segment`), so what is checked here is what the file is called.
+  const input = { ...asked, name: asked.name.trim() };
   // Other folders are refused before anything is written, where the space files a document in one.
   if (input.alsoIn?.length && !input.checked) await uploadPreflight(target.scope, { folderId: input.folderId, alsoIn: input.alsoIn });
-  const file = await target.scope.invoke<UploadedFile>('drive/ensure-file', { folderId: input.folderId, name: input.name });
+  // A name that says "encrypted" is held against the bytes before a file is made for them, or a refusal would
+  // leave an empty one behind. Only for someone who may write here: anyone else is refused below, unread.
+  let ready: ByteBody | undefined;
+  if (sealedEnding(input.name) === '.age' && (await target.scope.invoke<{ canWrite?: boolean }>('drive/get-folder', { folderId: input.folderId })).canWrite) {
+    ready = await refuseNotSealed(input.name, await input.body());
+  }
+  let file: UploadedFile;
+  try {
+    file = await target.scope.invoke<UploadedFile>('drive/ensure-file', { folderId: input.folderId, name: input.name });
+  } catch (error) {
+    await letGo(ready);
+    throw error;
+  }
   if (file.current_version_id) {
+    if (input.existing !== 'version') await letGo(ready);
     if (input.existing === 'refuse') throw new HTTPException(409, { message: `This folder already has a file named '${input.name}'.` });
     if (input.existing === 'keep') return { created: false, wrote: false, file, source: null };
   }
   const created = !file.current_version_id;
-  const body = await input.body();
+  const body = ready ?? await input.body();
   const blobRef = await target.store(file.id, input.name, input.mime, body);
   // No mime or size passed: `record-version` reads both off the attachment row. Where a second
   // version is never wanted (`keep`, `refuse`), the first is written only if the file still has none:
@@ -259,7 +275,7 @@ const typeFor = (name: string) => {
 };
 
 /** The type a file of this name is stored as, if its bytes are of it. */
-export const expectedTypeOf = (name: string): string => typeFor(name)?.mime ?? OTHER_TYPE;
+export const expectedTypeOf = (name: string): string => typeFor(name)?.mime ?? (sealedEnding(name) === '.age' ? AGE_TYPE : OTHER_TYPE);
 
 /** The type a file of this name must be where only known types are taken, or a refusal naming them. */
 export function uploadTypeOf(name: string): string {
@@ -277,7 +293,15 @@ export function uploadTypeOf(name: string): string {
 export function checkedUpload(name: string, bytes: Uint8Array, knownOnly = false): string {
   if (knownOnly) uploadTypeOf(name);
   if (bytes.byteLength === 0) throw new HTTPException(400, { message: 'The file is empty.' });
-  return settledType(name, !!typeFor(name)?.sniff(bytes), knownOnly);
+  return encryptedType(name, bytes, knownOnly) ?? settledType(name, !!typeFor(name)?.sniff(bytes), knownOnly);
+}
+
+/** An age file is one whatever it is called, and only one may be called so. Where only known types are taken, it is none. */
+function encryptedType(name: string, start: Uint8Array, knownOnly: boolean): string | null {
+  const why = notSealed(name, start);
+  if (why) throw new HTTPException(422, { message: why });
+  if (!startsAsAge(start)) return null;
+  return knownOnly ? settledType(name, false, true) : AGE_TYPE;
 }
 
 function settledType(name: string, matches: boolean, knownOnly: boolean): string {
@@ -295,6 +319,8 @@ const LOOKED_AT = 4096;
  */
 export function checkedStart(name: string, start: Uint8Array, knownOnly = false): string {
   if (knownOnly) uploadTypeOf(name);
+  const encrypted = encryptedType(name, start, knownOnly);
+  if (encrypted) return encrypted;
   const type = typeFor(name);
   if (!type) return OTHER_TYPE;
   const { mime, sniff } = type;

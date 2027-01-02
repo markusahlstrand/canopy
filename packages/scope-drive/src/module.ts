@@ -77,6 +77,7 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
+import { AGE_TYPE, arrivedName, isSealed, isSealedType, LOCKED_TYPE, sealedEnding, sealedSql } from '../spec/sealed.js';
 import { DELETE_CONFIRMED, driveOperations, installedPluginManifest, MAX_VIEWER_BYTES, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource, type SourceChange } from '../spec/model.js';
 import { driveManifest } from './manifest.js';
 import { driveMigrations, ROOT_FOLDER_ID } from './migrations.js';
@@ -144,6 +145,8 @@ export { normalFolder };
  * and the drive ranks content beside names and metadata, so this reads the same two tables
  * that search reads (`ATTACHMENT_TEXT_DDL`), read-only, with the kernel's own term grammar.
  * Only a file's CURRENT version can match: an old version's text is history, not content.
+ * An encrypted file never does. Locked notes stored before Canopy knew them by their type have their
+ * ciphertext in the index still: the kernel's table is not the drive's to change, so it is left out here.
  * `test/search.test.ts` runs this against the real kernel, so a renamed table fails there.
  */
 /** Content hits, kept `outside` the folders hidden from the caller before the limit, so fewer hits tell nothing. */
@@ -154,7 +157,7 @@ const contentSearchSql = (away: string) => `
     JOIN drive_file_versions v ON v.blob_ref = t.attachment_id AND v.source = 'blob'
     JOIN drive_files f ON f.current_version_id = v.id AND f.state = 'live'
     JOIN drive_folders d ON d.id = f.folder_id
-   WHERE _substrat_search__attachments MATCH ? AND ${away}
+   WHERE _substrat_search__attachments MATCH ? AND NOT ${sealedSql('f.name', 'v.mime')} AND ${away}
    ORDER BY rank
    LIMIT ?`;
 
@@ -200,6 +203,12 @@ function currentText(ctx: OperationContext, fileId: string) {
     ? ctx.sql.query<VersionRow>('SELECT * FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0]
     : undefined;
   if (!version?.blob_ref || version.source !== 'blob') return null;
+  // Nothing is read out of an encrypted file, whatever the index holds of an older one. Said at once: there is nothing to wait for.
+  if (isSealed(file.name, version.mime)) {
+    return { file, version: { ...version, blob_ref: version.blob_ref }, state: {
+      attachmentId: version.blob_ref, status: 'unsupported' as const, truncated: false, updatedAt: version.created_at, detail: 'encrypted',
+    } };
+  }
   // The kernel's own reading of its extraction state, including a run that failed.
   const state = readAttachmentText(ctx, version.blob_ref);
   return state ? { file, version: { ...version, blob_ref: version.blob_ref }, state } : null;
@@ -232,6 +241,43 @@ function sourceFor(ctx: OperationContext, provider: string): DriveSource {
 
 const sendDestination = (ctx: OperationContext, source: DriveSource) =>
   ({ connectionId: source.connectionId, account: source.account, folder: normalFolder(source.folder), uploadCustomerMark: uploadCustomerOf(ctx) });
+
+const isEncrypted = (what: string) => substratError('validation_failed', what);
+
+/**
+ * An encrypted file stays one: what is not encrypted is refused as its new version. The type settles it,
+ * since a file's bytes are given an encrypted one only by what they are (`spec/sealed.ts`).
+ * `restoring`: a version from the file's own history. Those from before the types were told apart say
+ * only `octet-stream`, or for a locked note anything at all, and going back to one stays possible where
+ * the file arrived under that ending. One given the ending later has versions from when it was plain.
+ */
+function refusePlainVersion(ctx: OperationContext, file: FileRow, next: { mime: string; size: number }, restoring: boolean): void {
+  const ending = sealedEnding(file.name);
+  const older = restoring && sealedEnding(file.original_name ?? file.name) === ending;
+  const current = file.current_version_id
+    ? ctx.sql.query<{ mime: string }>('SELECT mime FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0]?.mime
+    : undefined;
+  if (ending === '.age') {
+    // Some WebDAV clients make a file empty and then fill it. An empty one gives nothing away.
+    if (next.mime === AGE_TYPE || (!file.current_version_id && next.size === 0) || (older && next.mime === 'application/octet-stream')) return;
+  } else if (ending === '.locked') {
+    // A new one may hold text until it is given its password, which makes the version after it.
+    if (next.mime === LOCKED_TYPE || !file.current_version_id || older || (restoring && !isSealedType(current))) return;
+  } else if (!isSealedType(current) || isSealedType(next.mime)) return;
+  throw isEncrypted(`'${file.name}' is encrypted, and what you are saving is not. Encrypt it first, or save it as another file.`);
+}
+
+/** A name says that a file is encrypted, so it goes on saying so, and only says so where it is. */
+function refuseMisleadingName(ctx: OperationContext, file: FileRow, name: string): void {
+  const before = sealedEnding(file.name), after = sealedEnding(name);
+  if (before === after) return;
+  // One with nothing in it yet is not encrypted either.
+  if (before && (file.current_version_id || contentAtSource(ctx, file))) throw isEncrypted(`A name ending in ${before} says that a file is encrypted, so this one has to keep that ending.`);
+  const version = ctx.sql.query<{ mime: string }>('SELECT mime FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0];
+  if (after === '.age' && version && version.mime !== AGE_TYPE) throw isEncrypted('This file is not encrypted, so its name can’t end in .age.');
+  // An age file is not a locked note, and nothing here could open it as one.
+  if (after === '.locked' && version?.mime === AGE_TYPE) throw isEncrypted('This file is encrypted with age, so its name can’t end in .locked.');
+}
 
 /** The entity refs the checks narrow onto. */
 const folderRef = (id: string) => ({ entityType: 'folder', entityId: id }) as const;
@@ -418,10 +464,10 @@ function listBy(
   } as unknown as Page<FileRow>;
 }
 
-/** The same page with each file's size and who saved its current version. */
+/** The same page with each file's size and type, and who saved its current version. */
 function withListed<P extends { entries: FileRow[] }>(ctx: OperationContext, page: P) {
-  const facts = new Map(ctx.sql.query<{ id: string; size: number | null; added_by: string | null; name: string | null; email: string | null }>(
-    `SELECT drive_files.id, ${SIZE} AS size, w.created_by AS added_by, p.name, p.email
+  const facts = new Map(ctx.sql.query<{ id: string; size: number | null; mime: string | null; added_by: string | null; name: string | null; email: string | null }>(
+    `SELECT drive_files.id, ${SIZE} AS size, w.mime, w.created_by AS added_by, p.name, p.email
        FROM drive_files
        LEFT JOIN drive_file_versions w ON w.id = drive_files.current_version_id
        LEFT JOIN drive_people p ON p.principal = w.created_by
@@ -432,7 +478,7 @@ function withListed<P extends { entries: FileRow[] }>(ctx: OperationContext, pag
     ...page,
     entries: page.entries.map((file: P['entries'][number]) => {
       const fact = facts.get(file.id);
-      return { ...file, size: fact?.size ?? null, added_by: fact?.added_by ?? null, added_by_label: fact?.name || fact?.email || null };
+      return { ...file, size: fact?.size ?? null, mime: fact?.mime ?? null, added_by: fact?.added_by ?? null, added_by_label: fact?.name || fact?.email || null };
     }),
   };
 }
@@ -1011,7 +1057,7 @@ const operations = {
   'drive/finish-direct-upload': continueDirectUpload('complete'),
   'drive/abort-direct-upload': continueDirectUpload('abort'),
 
-  'drive/record-version': async (ctx, input) => {
+  'drive/record-version': async (ctx, input, how?: 'restoring') => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file) throw substratError('not_found', `file not found: ${input.fileId}`);
@@ -1072,9 +1118,11 @@ const operations = {
       mime = attachment.content_type;
       size = attachment.size;
     } else {
-      mime = loc.mime;
+      // The bytes are elsewhere, so the name is what there is to go on.
+      mime = sealedEnding(file.name) === '.age' ? AGE_TYPE : loc.mime;
       size = loc.size;
     }
+    refusePlainVersion(ctx, file, { mime, size }, how === 'restoring');
 
     const now = ctx.now();
     const version: VersionRow = {
@@ -1145,6 +1193,7 @@ const operations = {
     // other read of it. `restore-file` stays the only write that reaches through.
     const file = liveFile(ctx, input.fileId);
     if (file.name === input.name) return file;
+    refuseMisleadingName(ctx, file, input.name);
     const source = sourceOf(ctx);
     if (source) return { ...file, change: askForChange(ctx, source, { op: 'rename', kind: 'file', id: file.id, name: input.name })! };
 
@@ -1157,9 +1206,8 @@ const operations = {
     const now = ctx.now();
     // The name it arrived with is kept the first time a person changes it, and the name they
     // typed is pinned: a suggestion describes what the file is, but it never outranks a choice.
-    const first = file.original_name ?? file.name;
     // Renamed back to where it started: there is no other original to remember.
-    const originalName = first === input.name ? null : first;
+    const originalName = arrivedName(file.original_name, file.name, input.name);
     ctx.sql.exec('UPDATE drive_files SET name = ?, original_name = ?, pinned_name = ?, updated_at = ? WHERE id = ?', [
       input.name,
       originalName,
@@ -1598,7 +1646,7 @@ const operations = {
     if (target.id === file.current_version_id) return file;
     return operations['drive/record-version'](ctx, {
       fileId: file.id, location: { source: 'blob', blobRef: target.blob_ref },
-    });
+    }, 'restoring');
   },
 
   'drive/get-version': async (ctx, input) => {
@@ -2097,7 +2145,7 @@ const operations = {
 
     const ranked = [...merged.entries()].sort((a, b) => a[1].rank - b[1].rank);
 
-    const hits: (FileRow & { via: 'name' | 'content' | 'metadata'; snippet: string | null })[] = [];
+    const hits: (FileRow & { via: 'name' | 'content' | 'metadata'; snippet: string | null; mime: string | null })[] = [];
     for (const [fileId, { via }] of ranked) {
       if (input.via && via !== input.via) continue;
       if (hits.length === limit) break;
@@ -2106,8 +2154,8 @@ const operations = {
       // grant on one folder must not learn from a ranked list that a document
       // exists in another — an index that leaks existence is still a leak.
       if (!(await driveCheck(ctx, DRIVE_PERM.read, fileRef(fileId))).allowed) continue;
-      const file = ctx.sql.query<FileRow>(
-        "SELECT * FROM drive_files WHERE id = ? AND state = 'live'",
+      const file = ctx.sql.query<FileRow & { mime: string | null }>(
+        "SELECT f.*, v.mime AS mime FROM drive_files f LEFT JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ? AND f.state = 'live'",
         [fileId],
       )[0];
       if (!file) continue;

@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import type { ReadOf } from '@substrat-run/app-client';
 import { Folder } from 'lucide-react';
+import { isSealed } from '@canopy/scope-drive/spec/model';
 import { versionContentUrl } from '../../api';
 import { shownName, useNameMode } from '../../names';
 import { addDays, formatTime, localDateOf } from '../../schedule-dates';
@@ -32,11 +33,11 @@ const order = (index: number) => ({ '--i': index }) as CSSProperties;
 /** What stands for a document before it is opened: the picture itself, or else a sheet with what is known about it. */
 function Sheet({ space, name, version, about }: { space: Space; name: string; version: FileVersion | null; about?: string }) {
   const [broken, setBroken] = useState(false);
-  if (version?.source === 'blob' && version.mime.startsWith('image/') && !broken)
+  if (version?.source === 'blob' && version.mime.startsWith('image/') && !isSealed(name, version.mime) && !broken)
     return <img src={versionContentUrl(version.file_id, version.id, space.site.slug)} alt="" loading="lazy" onError={() => setBroken(true)} />;
   return (
     <span className="sheet-page">
-      <DocumentIcon name={name} />
+      <DocumentIcon name={name} mime={version?.mime} />
       {about && <span className="sheet-about">{about}</span>}
     </span>
   );
@@ -188,7 +189,7 @@ function Recent({ day, newest }: { day: string; newest: Newest }) {
                     sources={among}
                     current={target?.space === space.site.slug && target.fileId === file.id}
                   >
-                    <DocumentIcon name={file.name} />
+                    <DocumentIcon name={file.name} mime={file.mime} />
                     <span className="grow">{shownName(file, mode)}</span>
                   </DocLink>
                 </div>

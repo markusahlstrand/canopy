@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { useUnder } from './notices';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { notSealed, SEALED_LOOK } from '@canopy/scope-drive/spec/model';
 import { refreshSourceFolder, uploadFile } from '../../api';
 import { sourceAbilities } from '../../source-abilities';
 import { humanSize } from '../../human-size';
@@ -110,6 +111,16 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
         if (row.file.size > most) {
           row.state = 'Too large';
           row.error = tooLarge(row.file, to);
+          row.final = true;
+          queue.drop(drawn[at]!);
+          update();
+          continue;
+        }
+        // A file sent to the storage itself never passes Canopy, so it is looked at here. The rest is refused there too.
+        const misnamed = await row.file.slice(0, SEALED_LOOK).arrayBuffer().then((start) => notSealed(row.file.name, new Uint8Array(start)), () => null);
+        if (misnamed) {
+          row.state = 'Not encrypted';
+          row.error = misnamed;
           row.final = true;
           queue.drop(drawn[at]!);
           update();

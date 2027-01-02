@@ -31,6 +31,7 @@ import { errorCodeOf } from '@substrat-run/contracts';
 import { ASSISTANT_STREAM_VERSION, ASSISTANT_TEXT_DELTA_MAX, type AssistantStreamBody } from '@substrat-run/contracts/assistant-stream';
 import type { ModelUsageLine } from '@substrat-run/contracts';
 import type { ModelAttribution, ModelHost, ModelTool } from '@substrat-run/vertical-host/model';
+import { isSealed, SEALED_SAYS } from '@canopy/scope-drive/spec/model';
 import { readBounded } from './upload-limit.js';
 import { historyWindow, MAX_ANSWER_CHARS, MAX_MESSAGES, MAX_QUESTION_CHARS, type AssistantMessage, type AssistantReply, type AssistantSource } from './assistant-contract.js';
 export type { AssistantMessage, AssistantReply, AssistantSource } from './assistant-contract.js';
@@ -119,7 +120,7 @@ function system(spaces: AssistantSpace[], withTools = true): string {
   ].join('\n');
 }
 
-interface SearchHit { id: string; name: string; via: string; snippet?: string | null }
+interface SearchHit { id: string; name: string; mime?: string | null; via: string; snippet?: string | null }
 
 /** Search refusals that mean "no results here", not "search is down". */
 const REFUSED = new Set(['forbidden', 'not_found', 'validation_failed']);
@@ -180,7 +181,7 @@ export function assistantTools(spaces: AssistantSpace[], { emit, signal }: Assis
       const perSpace = await Promise.all(targets.map(async s => {
         try {
           const { hits } = await s.scope.invoke<{ hits: SearchHit[] }>('drive/search', { term: query, limit: SEARCH_LIMIT_PER_SPACE });
-          return hits.map(hit => ({ space: s.slug, fileId: hit.id, name: hit.name, matched: hit.via, snippet: hit.snippet ?? null }));
+          return hits.map(hit => ({ space: s.slug, fileId: hit.id, name: hit.name, matched: hit.via, snippet: hit.snippet ?? null, ...(isSealed(hit.name, hit.mime) ? { encrypted: true } : {}) }));
         } catch (error) {
           // A space this login can list but not search, or a term the index refuses, is no
           // results there. Anything else is an outage, and the model must not hear "nothing".
@@ -190,7 +191,7 @@ export function assistantTools(spaces: AssistantSpace[], { emit, signal }: Assis
       }));
       if (unavailable.length === targets.length) throw new Error('Search is unavailable right now.');
       // Round-robin, so one busy space does not crowd every other out of the list.
-      const results: { space: string; fileId: string; name: string; matched: string; snippet: string | null }[] = [];
+      const results: { space: string; fileId: string; name: string; matched: string; snippet: string | null; encrypted?: boolean }[] = [];
       for (let i = 0; results.length < MAX_SEARCH_RESULTS && perSpace.some(list => i < list.length); i++) {
         for (const list of perSpace) {
           const hit = list[i];
@@ -216,8 +217,8 @@ export function assistantTools(spaces: AssistantSpace[], { emit, signal }: Assis
       if (readChars >= RUN_READ_BUDGET) return { note: 'The reading budget for this question is used up: answer from what you have read.' };
       // Errors here (not found, not allowed) surface to the model as a tool error, which
       // it is shown and works around; they never widen what it can read.
-      const [{ file }, details, excerpt] = await Promise.all([
-        s.scope.invoke<{ file: { id: string; name: string } }>('drive/get-file', { fileId }),
+      const [{ file, version }, details, excerpt] = await Promise.all([
+        s.scope.invoke<{ file: { id: string; name: string }; version?: { mime: string } | null }>('drive/get-file', { fileId }),
         // Labels and a description help, but a file is readable without them.
         s.scope.invoke<{ description: string; labels: string[] }>('drive/file-details', { fileId })
           .catch(() => ({ description: '', labels: [] as string[] })),
@@ -227,6 +228,10 @@ export function assistantTools(spaces: AssistantSpace[], { emit, signal }: Assis
         opened.delete(id);
         throw error;
       });
+      // Said before anything is made of the text, so ciphertext could not reach the model from here either.
+      if (isSealed(file.name, version?.mime)) {
+        return { name: file.name, labels: details.labels, description: details.description || null, text: null, truncated: false, encrypted: true, note: `${SEALED_SAYS} Tell the user that.` };
+      }
       // Only a file with no text needs to say why; not knowing why is no reason to fail the read.
       // Indexed-but-blank is extraction's own "nothing here".
       const blank = !!excerpt && !excerpt.text.trim();

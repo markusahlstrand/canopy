@@ -768,7 +768,7 @@ function Level({ space, folderId, label, can, changes, from, emptyText, known: c
                   </span>
                 ) : (
                   <DocLink space={space} source={{ fileId: row.id, listed: true }} sources={docs} current={row.id === openId}>
-                    <DocumentIcon name={row.name} />
+                    <DocumentIcon name={row.name} mime={row.mime} />
                     <Names file={row}>
                       {of && 'folder_path' in row && !!row.folder_path && <small className="item-folder">{String(row.folder_path)}</small>}
                       <ChangeNote changes={changes} row={row} />

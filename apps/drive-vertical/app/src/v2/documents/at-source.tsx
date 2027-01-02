@@ -1,4 +1,5 @@
 import { Fragment, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
+import { isSealed } from '@canopy/scope-drive/spec/model';
 import { fetched } from '../../updated';
 import { connectorOf } from '../../source-abilities';
 import { openAtSourceUrl } from '../../api';
@@ -7,6 +8,7 @@ import type { File } from '../api.generated';
 import { Loading } from '../ui';
 import { AtStorage, lookAt, Refused } from './pieces';
 import { failureOf, playedAs, sourceKind, type Failure, type Place } from './source-media';
+import { Encrypted } from './preview';
 import { Guarded, type ViewerProps } from './viewers';
 import { streams, useChosen, type OwnViewer } from './viewers/own';
 import { Failed, Player } from './viewers/video';
@@ -58,6 +60,8 @@ function Opened({ space, file }: Props) {
         )
       ) : kind === 'image' ? (
         <img key={round} src={shown.url} alt={file.name} onError={failed} />
+      ) : isSealed(file.name) ? (
+        <Encrypted />
       ) : (
         <p>Canopy holds no copy of this document, so it is not shown here. It opens from your storage.</p>
       )}

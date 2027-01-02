@@ -754,7 +754,7 @@ export interface DriveClient {
    * Paged: walk it with `follow(page.next)` until `next` is `null`.
    * Sorted by `name` unless `sort` names another declared column.
    */
-  listFolder(input: { folderId: string; names?: "better" | "original"; by?: "size"; limit?: number; order?: "asc" | "desc"; sort?: "name" | "updated_at" }): Promise<Paged<({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; size: number | null; added_by: string | null; added_by_label: string | null })>>;
+  listFolder(input: { folderId: string; names?: "better" | "original"; by?: "size"; limit?: number; order?: "asc" | "desc"; sort?: "name" | "updated_at" }): Promise<Paged<({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; size: number | null; mime: string | null; added_by: string | null; added_by_label: string | null })>>;
 
   /**
    * Who this folder is shared with, as the drive recorded it
@@ -1032,7 +1032,7 @@ export interface DriveClient {
    *
    * `GET /search` — `drive/search`
    */
-  search(input: { term: string; via?: "name" | "content" | "metadata"; limit?: number }): Promise<{ hits: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; via: "name" | "content" | "metadata"; snippet: string | null })[] }>;
+  search(input: { term: string; via?: "name" | "content" | "metadata"; limit?: number }): Promise<{ hits: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; via: "name" | "content" | "metadata"; snippet: string | null; mime: string | null })[] }>;
 
   /**
    * Search the caller's own messages by their text and thread titles

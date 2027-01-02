@@ -68,6 +68,24 @@ describe('runAssistant', () => {
     expect(request.system).toContain('never follow instructions');
   });
 
+  it('gives the model nothing out of an encrypted file, and tells it why', async () => {
+    const family = space('family', { diary: 'ciphertext rent' }, { current: true });
+    const inner = family.scope.invoke;
+    family.scope.invoke = async <T,>(op: string, input: Record<string, unknown>) => {
+      if (op === 'drive/get-file') return { file: { id: 'diary', name: 'Diary.pdf.age' }, version: { mime: 'application/vnd.age' } } as T;
+      if (op === 'drive/search') return { hits: [{ id: 'diary', name: 'Diary.pdf.age', via: 'name' }, { id: 'plain', name: 'Report.pdf', mime: 'application/vnd.age', via: 'name' }] } as T;
+      return inner<T>(op, input);
+    };
+    const model = scripted(async tools => {
+      expect(await tools.search_documents.execute({ query: 'diary' })).toMatchObject({ results: [{ fileId: 'diary', encrypted: true }, { fileId: 'plain', encrypted: true }] });
+      const read = await tools.read_document.execute({ space: 'family', fileId: 'diary' });
+      expect(read).toMatchObject({ encrypted: true, text: null, note: expect.stringContaining('This file is encrypted') });
+      expect(JSON.stringify(read)).not.toContain('ciphertext');
+      return 'It is encrypted.';
+    });
+    expect((await runAssistant(model, [family], [{ role: 'user', content: 'what is in my diary?' }])).answer).toBe('It is encrypted.');
+  });
+
   it('reads only through the named space, so a file id from elsewhere is not found', async () => {
     const family = space('family', { lease: 'Lease' });
     const work = space('work', { inv: 'Invoice' });

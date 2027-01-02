@@ -5,7 +5,7 @@ import { shownName, type NameMode } from '../../names';
 export type SortKey = 'name' | 'updated_at' | 'size';
 export type Sort = { key: SortKey; order: 'asc' | 'desc' };
 /** A file as a folder lists it. One still on its way has no size yet. */
-export type Listed = File & { size?: number | null; added_by?: string | null; added_by_label?: string | null };
+export type Listed = File & { size?: number | null; mime?: string | null; added_by?: string | null; added_by_label?: string | null };
 
 export const SORTS = {
   name: { label: 'Name', first: 'asc', asc: 'A to Z', desc: 'Z to A' },

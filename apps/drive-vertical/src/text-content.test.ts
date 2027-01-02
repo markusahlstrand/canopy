@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { LOCKED_TYPE } from '@canopy/scope-drive/spec/model';
 import { mountTextContent, editableTextMime, MAX_EDIT_CHARS, type TextContentRecord } from './text-content';
 const record: TextContentRecord = { file: { id: 'a', name: 'notes.md' }, version: { id: 'v1', source: 'blob', mime: 'text/markdown' }, canWrite: true };
 function setup(value = record) {
@@ -60,10 +61,18 @@ describe('.locked files', () => {
   const locked = (name: string, mime: string) => ({ ...record, file: { id: 'a', name }, version: { id: 'v1', source: 'blob', mime } });
   it.each(['application/octet-stream', '', 'application/x-empty'])('accepts an encrypted envelope whatever the MIME label (%j)', async (mime) => {
     const envelope = JSON.stringify({ format: 'canopy-locked', v: 1, cipher: { name: 'AES-GCM', iv: 'aXY=' }, data: 'Y3Q=' });
-    expect((await setup(locked('diary.locked', mime)).save(envelope)).status).toBe(201);
+    const s = setup(locked('diary.locked', mime));
+    expect((await s.save(envelope)).status).toBe(201);
+    expect(s.upload).toHaveBeenCalledWith('a', 'diary.locked', LOCKED_TYPE, new TextEncoder().encode(envelope));
   });
   it.each(['plain secrets', '{"format":"canopy-locked"}', ''])('refuses anything but an encrypted envelope (%j)', async (body) => {
     const s = setup(locked('Diary.LOCKED', 'text/plain'));
     expect((await s.save(body)).status).toBe(422); expect(s.upload).not.toHaveBeenCalled();
   });
+});
+
+it.each([['Report.txt.age', 'text/plain'], ['Report.txt', 'application/vnd.age']])('writes no text into an age file: %s of type %s', async (name, mime) => {
+  const s = setup({ ...record, file: { id: 'a', name }, version: { id: 'v1', source: 'blob', mime } });
+  expect((await s.save('plain')).status).toBeGreaterThanOrEqual(415);
+  expect(s.upload).not.toHaveBeenCalled();
 });

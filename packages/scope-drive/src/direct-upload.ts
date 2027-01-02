@@ -19,6 +19,7 @@ import { connectorOf, sourceAbilities } from './connector-declaration.js';
 import { DRIVE_PERM } from './manifest.js';
 import { readSourceRow } from './source-send.js';
 import { refuseWhileChanging } from './source-changes.js';
+import { AGE_TYPE, isSealedType, sealedEnding } from '../spec/sealed.js';
 
 type Step = 'parts' | 'status' | 'complete' | 'abort';
 type Start = { folderId: string; name: string; size: number; contentType: string };
@@ -54,8 +55,9 @@ export async function startDirectUpload(ctx: OperationContext, input: Start) {
   const proof = await ctx.sourceItems.mintUpload({
     provider: source.provider, connectionId: source.connection_id, entity,
     directory: folder.path, name, size: input.size,
+    // Only the storage gets these bytes, so an age file is known by its name (the browser looks at how it starts).
     // A page or a script is stored as plain bytes, so that nothing is ever run from the storage's address.
-    contentType: sourceWriteTypeAdmitted({ contentTypes: null }, input.contentType) ? input.contentType : 'application/octet-stream',
+    contentType: sealedEnding(name) === '.age' ? AGE_TYPE : !isSealedType(input.contentType) && sourceWriteTypeAdmitted({ contentTypes: null }, input.contentType) ? input.contentType : 'application/octet-stream',
     conflict: 'fail',
   });
   forgetEndedUploads(ctx);
