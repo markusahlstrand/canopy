@@ -33,6 +33,7 @@ import { mountSorting } from './sorting-routes.js';
 import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, type AutomationDeps, type Bytes } from './automation.js';
 import { mountFlows, type FlowAccess } from './flow-routes.js';
 import { mountTasks, refused } from './task-routes.js';
+import { calledByAssistant } from './assistant-caller.js';
 import { assistantAccess, mountAssistantMcp } from './assistant-mcp.js';
 import * as flowDirectory from './flow-directory.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
@@ -775,6 +776,12 @@ async function principalFor(env: Env, req: Request): Promise<PrincipalId | null>
   return principal ? principalId.parse(principal) : null;
 }
 
+/** Whether an assistant is asking and not the person in the app, as the same sign-in tells it (`calledByAssistant`). */
+async function assistantAsks(env: Env, req: Request): Promise<boolean> {
+  const provider = await providerFor(env, baseNode(req, env));
+  return calledByAssistant(req.headers, (headers) => provider.resolve(headers));
+}
+
 const app = new Hono<{ Bindings: Env }>();
 // First, so it wraps every route: one tenant-stamped line per request for the dashboard's
 // logs. A deployed request is already stamped by the platform and this steps aside; under
@@ -1465,19 +1472,6 @@ app.post('/api/plugin-import/npm', async (c) => {
   catch (error) { throw new HTTPException(422, {message:error instanceof Error ? error.message : 'Could not import this plugin.'}); }
 });
 
-// The generic operation accepts a provenance field for other hosts. This HTTP
-// boundary supplies source labels only after checking a signed import claim.
-app.put('/api/plugins', async (c) => {
-  const principal = await principalFor(c.env, c.req.raw);
-  if (!principal) throw new HTTPException(401, { message: 'unauthorized' });
-  const node = await nodeFor(c.req.raw, c.env);
-  const body = await c.req.json() as Record<string, unknown>;
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HTTPException(400, { message: 'Invalid plugin install.' });
-  const provenance = await verifyPluginImport(c.env.ROUTER_SECRET, body.importToken, principal, node.scopeId, body.manifest, body.source, Date.now());
-  const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
-  return c.json(await scope.invoke('drive/save-plugin', {...body, provenance: provenance ?? undefined}));
-});
-
 mountViewers(app, async (c) => {
   const principal = await principalFor(c.env, c.req.raw);
   if (!principal) return null;
@@ -1487,6 +1481,7 @@ mountViewers(app, async (c) => {
   const attachments = () => host.attachments(principal, node.tenantId, node.scopeId);
   const entityOf = (id: string) => ({ entityType: 'plugin_install', entityId: id });
   return {
+    assistant: await assistantAsks(c.env, c.req.raw),
     invoke: (operation, input) => scope.invoke(operation, input),
     store: async (id, name, body) => (await (await attachments()).upload({
       // Not as JavaScript: its text is not something to search for.

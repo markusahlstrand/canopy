@@ -767,7 +767,9 @@ const operations = {
     if ((previous?.updated_at ?? null) !== input.expectedRevision) throw substratError('conflict', 'This plugin changed. Reload before replacing it.');
     const nextCaps = capabilityKeys(manifest.capabilities);
     const oldCaps = previous ? capabilityKeys(JSON.parse(previous.granted_capabilities) as {kind:string;hosts?:string[]}[]) : [];
-    if(previous && nextCaps.some(cap => !oldCaps.includes(cap)) && JSON.stringify(capabilityKeys(input.acceptCapabilities ?? [])) !== JSON.stringify(nextCaps)) throw substratError('conflict','Approve the complete new capability set before widening plugin access.');
+    // Once per viewer: a first install is asked about when it wants the network, a later version when it wants more than before.
+    const asks = previous ? nextCaps.some(cap => !oldCaps.includes(cap)) : manifest.capabilities.some(cap => cap.kind === 'net:fetch');
+    if(asks && JSON.stringify(capabilityKeys(input.acceptCapabilities ?? [])) !== JSON.stringify(nextCaps)) throw substratError('conflict', previous ? 'Approve the complete new capability set before widening plugin access.' : 'Approve everything the viewer asks for before it is added.');
     const bytes=new pluginWeb.TextEncoder().encode(input.source).length;
     const used=ctx.sql.query<{n:number}>('SELECT COALESCE(SUM(length(CAST(source AS BLOB))),0) AS n FROM drive_plugin_installs')[0]!.n;
     if(bytes>256000 || used - (previous ? new pluginWeb.TextEncoder().encode(previous.source).length : 0) + bytes > 5000000) throw substratError('conflict','Plugin source storage is limited to 256 KB per install and 5 MB per space.');
