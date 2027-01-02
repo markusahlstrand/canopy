@@ -30,6 +30,43 @@
     font-size: 0.93rem;
     color: var(--wa-color-warning-on-quiet);
   }
+  .inbox-assistants {
+    margin-top: 20px;
+    .panel {
+      padding: 14px 6px;
+    }
+    fieldset {
+      display: grid;
+      gap: 14px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      min-width: 0;
+    }
+    label {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    input {
+      flex: none;
+      margin: 4px 0 0;
+    }
+    small {
+      display: block;
+      color: var(--wa-color-text-quiet);
+    }
+    .panel > p {
+      margin: 12px 0 0;
+      font-size: 0.93rem;
+    }
+    .panel > p:empty {
+      display: none;
+    }
+    [role='alert'] {
+      color: var(--wa-color-danger-on-quiet);
+    }
+  }
   /* What a space is and how it goes, then what can be done about it. One that isn't connected is a line. */
   .source {
     flex-wrap: wrap;

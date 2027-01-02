@@ -84,7 +84,7 @@ async function world(dir: string) {
     settings: async () => null,
     scopeAs: async (p, s) => { opened.push(s); return host.getScope(principalId.parse(p), t, scopeId.parse(s)); },
     uploadsAs: async () => { throw new Error('unexpected upload'); },
-    saveUploadLink: async () => ({ error: 'limit' }), saveUploadFolderLink: async () => ({ error: 'limit' }),
+    saveUploadLink: async () => ({ error: 'limit' }), inboxAccess: async () => null, inboxOf: async () => null, saveUploadFolderLink: async () => ({ error: 'limit' }),
   };
   const app = new Hono();
   mountAssistantMcp(app, driveOperations, async (_c, headers) => ({

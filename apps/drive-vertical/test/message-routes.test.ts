@@ -123,6 +123,7 @@ async function world() {
       return resolve(who, (c.req.header('x-into') ?? who) as Who);
     },
     createInbox: async () => { inboxRequests.push('asked'); return { slug: 'inbox-unmade' }; },
+    assistants: { read: async () => 'read', write: async () => { throw new Error('unexpected choice'); } },
     now: () => Date.now(),
   });
 

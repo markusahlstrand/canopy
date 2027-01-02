@@ -951,6 +951,10 @@ export interface MessageInbox { slug: string; ready: boolean }
 export const getMessageInbox = () => call<{ inbox: MessageInbox | null }>('/messages/inbox');
 /** Takes someone who manages a space, any space: `selectedSite` only says which one proves it. */
 export const createMessageInbox = (selectedSite?: string | null) => call<{ inbox: MessageInbox }>('/messages/inbox', { method: 'POST' }, selectedSite);
+/** What the person lets assistants do in that inbox (`src/inbox-assistants.ts`). */
+export type InboxAssistants = import('../../src/inbox-assistants').InboxAccessLevel;
+export const getInboxAssistants = () => call<{ access: InboxAssistants }>('/messages/assistants');
+export const setInboxAssistants = (access: InboxAssistants) => call<{ access: InboxAssistants }>('/messages/assistants', { method: 'PUT', body: JSON.stringify({ access }) });
 export type { GithubAccountStatus as GithubAccount } from '../../src/github-accounts';
 /** What each connected GitHub token is for, when it expires, and whether GitHub still takes it. */
 export const getGithubAccounts = () => call<{ accounts: GithubAccountStatus[] }>('/messages/github');

@@ -36,6 +36,7 @@ async function world(page: Page, { sources = {}, inbox = false, accounts = [], m
   await page.route('**/api/flow-deliveries*', (r) => r.fulfill({ json: { deliveries: [] } }));
   await page.route('**/api/flows', (r) => r.fulfill({ json: { flows: [], spaces } }));
   await page.route('**/api/messages/inbox', (r) => r.fulfill({ json: { inbox: inbox ? { slug: 'inbox-ada', ready: true } : null } }));
+  await page.route('**/api/messages/assistants', (r) => r.fulfill({ json: { access: 'read' } }));
   await page.route('**/api/mail', (r) => r.fulfill({ json: { address: null, connected: !!sources[r.request().headers()['x-site'] ?? ''], messages: 0, lastReceivedAt: null, pending: false, error: null } }));
   await page.route('**/api/reads', (r) => {
     const site = r.request().headers()['x-site'] ?? '';

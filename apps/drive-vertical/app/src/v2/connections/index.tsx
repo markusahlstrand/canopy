@@ -4,15 +4,17 @@ import { AllSpaces, reads, useActive, useReads } from '../data';
 import { NO_INBOX, useMessageInbox } from '../inbox/inbox-state';
 import { useHash } from '../route';
 import { Loading } from '../ui';
+import { Assistants } from './assistants';
 import { CONNECTIONS } from './personal';
 import './style.css';
 
-/** The person's own accounts, which only they see. Where a space's files come from is on the space's page. */
+/** The person's own accounts, which only they see, and what assistants may do with what those bring in. Where a space's files come from is on the space's page. */
 export default function Connections() {
   useLanding();
   return (
     <div className="connections-page">
       <Personal />
+      <Assistants />
     </div>
   );
 }

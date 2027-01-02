@@ -135,7 +135,7 @@ function harness(opts: { flows?: ReturnType<typeof stored>[]; log?: boolean } = 
     // Uploads are covered against the real drive module in test/upload.test.ts.
     uploadsAs: async () => ({ store: async () => { throw new Error('unexpected upload'); }, read: async () => null, afterWrite: async () => {} }),
     saveUploadLink: async () => ({ ok: true as const, expiresAt: 0 }),
-    saveUploadFolderLink: async () => ({ ok: true as const, expiresAt: 0 }),
+    inboxAccess: async () => null, inboxOf: async () => null, saveUploadFolderLink: async () => ({ ok: true as const, expiresAt: 0 }),
   };
 
   const app = new Hono();
