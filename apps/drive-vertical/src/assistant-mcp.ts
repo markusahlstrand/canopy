@@ -198,6 +198,7 @@ export const ASSISTANT_INSTRUCTIONS = [
   'Most other tools need a `space`: call drive_list-spaces first. An answer may be in another space than the first you try.',
   'To read what a document says, use drive_read-text. To change a text or Markdown file, read it and then save it with drive_save-text: it becomes a new version of the same document, and earlier ones are kept.',
   'Memory facts come in three kinds. `accepted`: confirmed by a person; answer with it. `suggested`: read from a document but not confirmed; say so. `earlier`: no longer current; never give it as today\'s value, only as what it was.',
+  'An `accepted` fact whose status says "accepted automatically" was accepted because several documents agree, not by a person: answer with it, but say no person confirmed it. When it also says it may be out of date, give it as what the documents say, with the newest document date, never as confirmed current.',
   '`alsoWrittenAs` lists other wordings documents use for the same value; they are not other values. Answer with `value`.',
   'Name the source document and its date. If several people match, ask which one is meant. If spaces are listed in `notSearched`, say they were not searched.',
   'Use a tool that changes something only when the person asks for that change.',

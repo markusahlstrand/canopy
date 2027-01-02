@@ -270,7 +270,10 @@
   text-decoration: underline;
 }
 .connection-meta {
-  flex: none;
+  /* Short labels keep their width; a long one ("Accepted automatically from 6 documents") wraps. */
+  flex: 0 1 auto;
+  max-width: 45%;
+  text-align: right;
 }
 .documents .about .document-fact {
   gap: 0;

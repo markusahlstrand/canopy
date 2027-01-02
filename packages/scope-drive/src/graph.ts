@@ -36,6 +36,7 @@ import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
 import { awayFrom, driveCheck, fileReader, filesOutside, hiddenFolders, reader, seenFrom, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
+import { agreementOf, AUTO_AGREED, restoreWithdrawn } from './agreement.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
@@ -359,6 +360,13 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
   const heads = new Map<string, string>();
   const writable = new Map<string, boolean>();
   const hiddenBy = new Map<string, Set<string>>();
+  // Every reading of one automatic fact gets the same answer: worked out once per fact for this call.
+  const agreements = new Map<string, ReturnType<typeof agreementOf>>();
+  const agreement = (row: ClaimRow) => {
+    const key = JSON.stringify([row.subject_id, row.predicate, row.object_value]);
+    if (!agreements.has(key)) agreements.set(key, agreementOf(ctx, row, readable));
+    return agreements.get(key)!;
+  };
   let changesMemory: boolean | undefined;
   const out: GraphClaim[] = [];
   for (const row of rows) {
@@ -440,6 +448,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       ...(match === 'visible' ? { matchesCurrent: true } : {}),
       ...(match === 'unavailable' || visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'queue' ? { canWrite: writable.get(row.file_id)! } : {}),
+      ...(row.status === 'accepted' && row.decided_by === AUTO_AGREED ? { agreement: await agreement(row) } : {}),
       ...(((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted')) ||
         (mode === 'profile' && editable && row.status === 'accepted' && addressGroup?.canManage)
         ? { reviewToken: await reviewToken(ctx, row, prior) } : {}),
@@ -1329,7 +1338,12 @@ export const graphHandlers = {
       );
       // This version, already decided: a re-run asks nothing new.
       if (same.some((s) => s.file_id === input.fileId && (s.version_id === input.versionId || s.decided_by?.startsWith('source:')))) continue;
-      const peers = same.filter(s => !employerId(ctx,s));
+      // Made a suggestion again, this version's reading stays the one waiting: a re-run adds no second.
+      if (ctx.sql.query(`SELECT 1 FROM graph_claims WHERE file_id = ? AND version_id = ? AND subject_type = ? AND subject_id = ? AND predicate = ?
+          AND COALESCE(object_entity_id, '') = ? AND COALESCE(object_value, '') = ? AND decided_by LIKE 'reopened:%' LIMIT 1`,
+      [input.fileId, input.versionId, subjectType, subjectId, c.predicate, objectEntity ?? '', objectValue ?? '']).length) continue;
+      // An automatic acceptance (`agreement.ts`) is not a decision to copy: the rule judges this reading itself.
+      const peers = same.filter(s => !employerId(ctx,s) && s.decided_by !== AUTO_AGREED);
       const history: ClaimRow[] = [];
       if (changeable(c.predicate)) for (const s of peers) {
         if (s.decided_by?.startsWith('earlier:') && await readable(s.file_id)) history.push(s);
@@ -1546,6 +1560,7 @@ export const graphHandlers = {
         throw editConflict();
       await undoEdit(ctx, fileId, edit.groupId);
       undoSame(ctx, edit.groupId);
+      restoreWithdrawn(ctx, edit.groupId);
       return {};
     }
     const before = new Map<string, ClaimRow | null>();
@@ -1594,6 +1609,33 @@ export const graphHandlers = {
         ctx.sql.exec('UPDATE graph_claims SET decided_at=?,decided_by=? WHERE id=?', [ctx.now(), ctx.principal, row.id]);
         checkTitles();
         return { undoId: journal(ctx, 'employer', before) };
+      }
+      if (edit.action === 'notAutomatic') {
+        // Back to a suggestion, marked as a person's: the rule never accepts this value for this subject
+        // again (`agreement.ts` reads the mark), and the other documents' automatic acceptances go with it.
+        if (row.status !== 'accepted' || row.decided_by !== AUTO_AGREED) throw editConflict();
+        ctx.sql.exec("UPDATE graph_claims SET status='suggested', decided_by=?, decided_at=? WHERE id=?",
+          ['reopened:' + ctx.principal, ctx.now(), row.id]);
+        return {};
+      }
+      if (edit.action === 'confirmAutomatic') {
+        // The person's acceptance now; the other documents' automatic ones become its sources (`agreement.ts`).
+        if (row.status !== 'accepted' || row.decided_by !== AUTO_AGREED) throw editConflict();
+        ctx.sql.exec('UPDATE graph_claims SET decided_by=?, decided_at=? WHERE id=?', [ctx.principal, ctx.now(), row.id]);
+        // As any fact a person accepts about it, it makes the entity real.
+        if (row.subject_type === 'entity') ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [row.subject_id]);
+        // And, as an accept from the review queue, other waiting readings of the same value become its
+        // sources: same bound and per-file guards, each undoable on its own.
+        const now = ctx.now();
+        for (const c of ctx.sql.query<ClaimRow>(`SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id
+            WHERE c.subject_type = ? AND c.subject_id = ? AND c.predicate = ? AND c.object_entity_id IS ? AND c.object_value IS ?
+              AND c.status = 'suggested' AND f.state = 'live' AND ${retained('c.')} LIMIT 100`,
+          [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value])) {
+          if (c.decided_by?.startsWith('reopened:') || !await readable(c.file_id) || !(await driveCheck(ctx, DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+          ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:matched', decided_at=? WHERE id=?", [now, c.id]);
+          journal(ctx, 'match', new Map([[c.id, withMeaning(ctx, c)]]));
+        }
+        return {};
       }
       if (edit.action === 'undoEarlier') {
         if (row.status !== 'superseded' || row.decided_by !== 'earlier:' + ctx.principal || !currentVersion(ctx, row)) throw editConflict();
@@ -2067,6 +2109,7 @@ export const graphHandlers = {
       // Always restore people and employers with their titles intact. Any conflicts
       // become visible on the profile, where the person can resolve them.
       ctx.sql.exec('DELETE FROM graph_removals WHERE entity_id = ?', [entityId]);
+      restoreWithdrawn(ctx, expected);
       return {};
     }
     const readable = readability(ctx);
@@ -2213,7 +2256,9 @@ export const graphHandlers = {
     }
     for (const group of byVersion.values()) {
       if (group.length < 2) continue;
-      const ranked = [...group].sort((a, b) => RANK[a.status] - RANK[b.status] || a.ingest_time.localeCompare(b.ingest_time) || a.id.localeCompare(b.id));
+      // An automatic acceptance (`agreement.ts`) is no decision: it ranks as the suggestion it was, below a person's rejection.
+      const rank = (c: ClaimRow) => c.decided_by === AUTO_AGREED ? RANK.suggested : RANK[c.status];
+      const ranked = [...group].sort((a, b) => rank(a) - rank(b) || a.ingest_time.localeCompare(b.ingest_time) || a.id.localeCompare(b.id));
       const winner = ranked[0]!;
       for (const c of ranked.slice(1)) {
         if (c.predicate === 'worksFor' && winner.status === 'accepted') {
@@ -2252,7 +2297,7 @@ export const graphHandlers = {
     const byTriple = new Map<string, ClaimRow[]>();
     for (const c of live()) byTriple.set(tripleKey(c), [...(byTriple.get(tripleKey(c)) ?? []), c]);
     for (const group of byTriple.values()) {
-      const accepted = group.some((c) => c.status === 'accepted' && !employerId(ctx,c));
+      const accepted = group.some((c) => c.status === 'accepted' && c.decided_by !== AUTO_AGREED && !employerId(ctx,c));
       const rejected = !historical.has(tripleKey(group[0]!)) && group.some((c) => c.status === 'rejected' && !employerId(ctx,c));
       if (!accepted && !rejected) continue;
       for (const c of group) {

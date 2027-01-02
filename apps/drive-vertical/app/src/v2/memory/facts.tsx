@@ -12,11 +12,11 @@ import {
 } from '@canopy/scope-drive/spec/model';
 import { Employer } from './employer';
 import { Spellings } from './spellings';
-import { EditFact, SourceActions } from './corrections';
+import { EditFact, NotAutomatic, SourceActions } from './corrections';
 import { claimSource, DocLink } from '../document-panel/context';
 import { reads, useRead, type Space } from '../data';
 import { Loading, ReadError, Empty } from '../ui';
-import { dateLabel, displayName, EntityLink, fieldLabel, label, matches, searchable } from './evidence';
+import { agreedLabel, dateLabel, displayName, EntityLink, fieldLabel, label, matches, searchable } from './evidence';
 
 type Groups = { space: Space; groups: FactGroup[] };
 function byKey<T>(items: T[], key: (item: T) => string) {
@@ -31,7 +31,8 @@ function byKey<T>(items: T[], key: (item: T) => string) {
 }
 const documentDate = (c: GraphClaim) => (c.validTime ? dateLabel(c.validTime) : 'Document date unknown');
 const latest = (g: FactGroup) => g.claims[0]!;
-const status = { accepted: 'Verified', suggested: 'Suggested', superseded: 'Superseded', rejected: 'Rejected' };
+const status = { accepted: 'Accepted', suggested: 'Suggested', superseded: 'Superseded', rejected: 'Rejected' };
+
 function Source({ space, claim, among }: { space: Space; claim: GraphClaim; among?: GraphClaim[] }) {
   return (
     <DocLink space={space} source={claimSource(claim)} sources={among?.map(claimSource)}>
@@ -50,7 +51,7 @@ function Proof({ space, claim: c, group }: { space: Space; claim: GraphClaim; gr
         Applied {c.validTime ? dateLabel(c.validTime) : 'date unknown'} · Recorded {dateLabel(c.ingestTime)}
         {c.decidedAt &&
           ' · ' +
-            (keptEarlier(c) ? 'Kept as history' : c.status === 'accepted' ? 'Accepted' : status[c.status]) +
+            (keptEarlier(c) ? 'Kept as history' : c.agreement ? 'Accepted automatically' : c.status === 'accepted' ? 'Accepted' : status[c.status]) +
             ' ' +
             dateLabel(c.decidedAt)}{' '}
         · {space.site.name}
@@ -63,6 +64,7 @@ function Proof({ space, claim: c, group }: { space: Space; claim: GraphClaim; gr
         <summary>Source details</summary>
         <small>Version {c.versionId}</small>
       </details>
+      {c.agreement && c.editToken && <NotAutomatic space={space} claim={c} />}
       {c.status === 'superseded' && c.identifier
         ? <Identifier space={space} claim={c} writable={!!c.editToken} />
         : <SourceActions space={space} claim={c} evidence={group.claims} />}
@@ -88,6 +90,10 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
         <small title="Sources and latest document date">
           {group.documents} {group.documents === 1 ? 'document' : 'documents'} · {documentDate(c)}
         </small>
+        {(() => {
+          const agreed = group.claims.find((item) => item.agreement)?.agreement;
+          return agreed && <small className="agreed-mark">{agreedLabel(agreed)}</small>;
+        })()}
       </summary>
       {open && (
         <>
@@ -232,9 +238,9 @@ export function Profile({
         if (!rows.length && s === 'suggested') return null;
         return (
           <section key={s}>
-            <h2>{s === 'accepted' ? 'Verified facts' : 'Suggestions'}</h2>
+            <h2>{s === 'accepted' ? 'Accepted facts' : 'Suggestions'}</h2>
             {!!fields.length && <Attributes space={space} groups={fields} />}
-            {!rows.length && <Empty>No verified facts yet.</Empty>}
+            {!rows.length && <Empty>No accepted facts yet.</Empty>}
             {!!references.length && (
               <details className="fact-history">
                 <summary>Mentions and relationships ({references.length})</summary>
@@ -344,7 +350,7 @@ export function Facts({ spaces, query }: { spaces: Space[]; query: string }) {
       {spaces.map((space) => (
         <section key={space.site.slug}>
           <h2>
-            {space.site.name} <small>Verified</small>
+            {space.site.name} <small>Accepted</small>
           </h2>
           <Page key={String(documents)} space={space} query={query} facts={documents ? 'document' : 'entity'} />
         </section>

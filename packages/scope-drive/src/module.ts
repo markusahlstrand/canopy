@@ -15,6 +15,7 @@ import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
+import { agreementHandlers, contactReach, fileValues, settleAgreements, type SettleScope } from './agreement.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { contactHandlers } from './contacts.js';
 import { taskWorkHandlers } from './task-work.js';
@@ -2144,6 +2145,7 @@ const operations = {
   ...automationHandlers,
   ...modelUsageHandlers,
   ...graphHandlers,
+  ...agreementHandlers,
   ...memorySearchHandlers,
   ...schedulingHandlers,
   ...taskWorkHandlers,
@@ -2159,6 +2161,114 @@ const operations = {
     HandlerOutput<(typeof driveOperations)[K]>
   >;
 };
+
+/**
+ * A fact accepted because documents agree holds only while they do (`agreement.ts`). After each
+ * operation that can add, take away or contradict that evidence, the facts it may touch are settled
+ * again: those a file states, and those a contact's card touches (`card`). A connected source's own
+ * changes land one item at a time (`land-source-change`), and a change asked of it ends when the
+ * connector says so (`source-write-journal`): those settle only the files they changed (`changed`).
+ */
+type Scope = (input: { fileId?: string; sourceFiles?: string[]; entityId?: string; mergeIds?: string[]; folderId?: string; undo?: boolean; expected?: string }, ctx: OperationContext) => SettleScope;
+// Whom the automatic acceptances an undo gives back are about (see restoreWithdrawn): read before the
+// undo, which deletes these log rows.
+const loggedSubjects = (ctx: OperationContext, run: string) => ctx.sql.query<{ id: string }>(
+  'SELECT DISTINCT c.subject_id AS id FROM graph_agreement_log l CROSS JOIN graph_claims c ON c.id = l.claim_id WHERE l.run_id = ?', [run]).map((r) => r.id);
+// Every file in these folders and the folders below them.
+// By index only: each folder itself, and those below it as the range of paths that start with its own and
+// a slash ('0' sorts right after '/'); then their files by folder. Never every file of the space.
+const filesWithin = (ctx: OperationContext, folders: string[]) => folders.length ? ctx.sql.query<{ id: string }>(
+  `SELECT f.id FROM json_each(?) j CROSS JOIN drive_files f ON f.folder_id = j.value
+    UNION SELECT f.id FROM json_each(?) j CROSS JOIN drive_folders m ON m.id = j.value
+      CROSS JOIN drive_folders d ON d.path >= m.path || '/' AND d.path < m.path || '0' CROSS JOIN drive_files f ON f.folder_id = d.id`,
+  [JSON.stringify(folders), JSON.stringify(folders)]).map((r) => r.id) : [];
+// Who may read a folder's files decides whether they count.
+const byFolder: Scope = (input, ctx) => ({ files: filesWithin(ctx, [input.folderId!]) });
+/**
+ * The files an operation changed, as its events name them: created, moved, restored, written or
+ * trashed, and every file in a folder that moved. One that changed nothing here settles nothing.
+ */
+const changed = 'changed' as const;
+const FILE_EVENTS = new Set(['drive.file-created', 'drive.file-renamed', 'drive.file-written', 'drive.file-trashed']);
+async function settleChanged(ctx: OperationContext, run: (ctx: OperationContext) => Promise<unknown>) {
+  const files = new Set<string>(), folders = new Set<string>();
+  const watched = new Proxy(ctx, {
+    get(target, key) {
+      if (key === 'emit') return (event: Parameters<OperationContext['emit']>[0]) => {
+        if (FILE_EVENTS.has(event.type) && event.entity?.entityType === 'file') files.add(event.entity.entityId);
+        if (event.type === 'drive.folder-renamed' && event.entity?.entityType === 'folder') folders.add(event.entity.entityId);
+        return target.emit(event);
+      };
+      const value = Reflect.get(target, key, target) as unknown;
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+  const out = await run(watched);
+  for (const id of filesWithin(ctx, [...folders])) files.add(id);
+  if (files.size) await settleAgreements(ctx, { files: [...files] });
+  return out;
+}
+const byFile: Scope = (input) => ({ files: [input.fileId!, ...(input.sourceFiles ?? [])] });
+// The entities and what they state, before and after: a removal, its undo, or a merge.
+const byEntity: Scope = (input, ctx) => ({ entities: [input.entityId!, ...(input.mergeIds ?? []),
+  ...(input.undo && input.expected ? loggedSubjects(ctx, input.expected) : [])] });
+// A contact's card, before and after: its phones and websites, its name and that name's namesakes (`contactReach`).
+const byCard = 'card' as const;
+// A correction, or moving identifiers between files and to another entity. An undo also settles every
+// file and subject its journal group names, before and after: the claim it takes back may be the only
+// one that named them in the file it is undone from.
+const byEdit = ((input: { fileId: string; edit: { action: string; sources?: { fileId: string }[]; destination?: string; groupId?: string } }, ctx: OperationContext) => {
+  const undone = input.edit.action === 'undo' ? ctx.sql.query<{ file: string | null; subject: string | null; object: string | null }>(
+    `SELECT json_extract(j.value, '$.file_id') AS file, json_extract(j.value, '$.subject_id') AS subject, json_extract(j.value, '$.object_entity_id') AS object
+      FROM graph_edits e, json_each(json_array(json(COALESCE(e.before_json, 'null')), json(e.after_json))) j WHERE e.group_id = ?
+      -- And whom the automatic acceptances it gives back are about (see restoreWithdrawn).
+      UNION ALL SELECT NULL, c.subject_id, NULL FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id WHERE l.run_id = ?`,
+    [input.edit.groupId ?? '', input.edit.groupId ?? '']) : [];
+  const some = (xs: (string | null)[]) => xs.filter((x): x is string => !!x);
+  return {
+    files: [input.fileId, ...(input.edit.sources?.map((x) => x.fileId) ?? []), ...some(undone.map((r) => r.file))],
+    entities: [...(input.edit.destination ? [input.edit.destination] : []), ...some(undone.flatMap((r) => [r.subject, r.object]))],
+  };
+}) as unknown as Scope;
+const settles: [keyof typeof operations, Scope | typeof changed | typeof byCard][] = [
+  ['drive/record-graph-suggestions', byFile], ['drive/decide-graph-claims', byFile], ['drive/correct-graph-fact', byEdit],
+  ['drive/merge-graph-entities', byEntity], ['drive/remove-graph-entity', byEntity],
+  ['drive/trash-file', byFile], ['drive/restore-file', byFile], ['drive/move-file', byFile],
+  ['drive/record-version', byFile], ['drive/restore-version', byFile],
+  ['drive/move-folder', byFolder], ['drive/delete-folder', changed],
+  // Recording how a folder check went (`settle-folder-refresh`) changes no evidence: what the check landed settled file by file.
+  ['drive/restrict-folder', byFolder],
+  ['drive/land-source-change', changed], ['drive/source-write-journal', changed],
+  ['drive/create-contact', byCard], ['drive/update-contact', byCard], ['drive/delete-contact', byCard],
+];
+for (const [name, scope] of settles) {
+  const run = operations[name] as unknown as (ctx: OperationContext, input: never) => Promise<unknown>;
+  (operations as Record<string, unknown>)[name] = async (ctx: OperationContext, input: never) => {
+    if (scope === changed) return settleChanged(ctx, (watched) => run(watched, input));
+    if (scope === byCard) {
+      const id = (input as { contactId?: string }).contactId, before = contactReach(ctx, id);
+      const out = await run(ctx, input);
+      const after = contactReach(ctx, id ?? (out as { id: string }).id);
+      await settleAgreements(ctx, { entities: [...before.entities, ...after.entities], values: [...before.values, ...after.values] });
+      return out;
+    }
+    // Reading a version again replaces its waiting suggestions: a value only those gave may have been what
+    // kept another subject's fact from being accepted, so the values it gave before are settled too.
+    const before = name === 'drive/record-graph-suggestions' ? fileValues(ctx, [(input as { fileId: string }).fileId]) : [];
+    // The scope before the run and after it: an undo deletes the log rows that say whom what it gives back
+    // is about, and an operation may move what it touches; each side alone can miss what the other names.
+    const earlier = scope(input, ctx);
+    const out = await run(ctx, input);
+    const later = scope(input, ctx);
+    // Logged under the decision's undo id, so its undo gives back what this withdrew.
+    await settleAgreements(ctx, {
+      files: [...(earlier.files ?? []), ...(later.files ?? [])],
+      entities: [...(earlier.entities ?? []), ...(later.entities ?? [])],
+      values: [...(earlier.values ?? []), ...(later.values ?? []), ...before],
+    }, (out as { undoId?: string } | undefined)?.undoId);
+    return out;
+  };
+}
 
 /** The typed handlers, for tests that bind a wrapped variant through `operationsFor`. */
 export const driveHandlers = operations;

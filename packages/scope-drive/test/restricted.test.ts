@@ -582,6 +582,8 @@ const NOT_PROBED: Partial<Record<Op, string>> = Object.fromEntries([
   ...['list-plugins', 'plugin-source', 'save-plugin', 'keep-viewer', 'use-viewer', 'toggle-plugin', 'remove-plugin'].map((op) => [op, 'installed plugin code, no drive content']),
   ...['update-task-settings', 'create-task-list', 'update-task-list', 'delete-task-list', 'list-stores', 'create-store', 'update-store', 'delete-store']
     .map((op) => [op, 'task lists and stores: names a person gave them, no folder or file']),
+  ['agreement-preview', 'facts documents agree on: a restricted file never counts, blocks or is named there (agreement.test.ts)'],
+  ['set-agreement', 'a space setting, owners only (drive:manage); it accepts only from files outside every restricted folder'],
 ].map(([op, why]) => [`drive/${op}`, why]));
 
 describe('every operation, aimed at a restricted folder', () => {

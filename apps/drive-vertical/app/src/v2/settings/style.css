@@ -136,6 +136,14 @@
   .space-reading p[role='status']:empty {
     display: none;
   }
+  .space-agreement {
+    p, li { font-size: var(--wa-font-size-s); }
+    p[role='status']:empty { display: none; }
+    .agreement-counts { border-collapse: collapse; font-size: var(--wa-font-size-s); }
+    .agreement-counts th, .agreement-counts td { padding: 2px 12px 2px 0; text-align: left; }
+    .agreement-examples > li { margin-bottom: 8px; overflow-wrap: anywhere; }
+    .agreement-documents { margin: 2px 0; }
+  }
 
   .space-name,
   .space-reading,

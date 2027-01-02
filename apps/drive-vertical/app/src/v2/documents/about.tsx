@@ -6,8 +6,8 @@ import { shortDate } from '../../schedule-dates';
 import { reads, useRead, type Space } from '../data';
 import { useSpaceViews } from '../space-views';
 import type { DriveClient } from '../api.generated';
-import { Corrections, EditFact, SourceActions, type Receipt } from '../memory/corrections';
-import { dateLabel, EntityLink, label } from '../memory/evidence';
+import { Corrections, EditFact, NotAutomatic, SourceActions, type Receipt } from '../memory/corrections';
+import { agreedLabel, dateLabel, EntityLink, label } from '../memory/evidence';
 import { Identifier } from '../memory/identifier';
 import { Loading, ReadError, SectionLink } from '../ui';
 import { Access } from './access';
@@ -377,7 +377,7 @@ function Fact({ space, claim, writable }: { space: Space; claim: GraphClaim; wri
       <Connection
         kind={kind}
         how={(subject.kind === 'document' ? '' : label(subject) + ' ') + (predicate?.label ?? claim.predicate)}
-        meta={keptEarlier(claim) ? 'Was true earlier' : byHand ? 'Added by a person' : STATUS[claim.status]}
+        meta={keptEarlier(claim) ? 'Was true earlier' : byHand ? 'Added by a person' : claim.agreement ? agreedLabel(claim.agreement) : STATUS[claim.status]}
         end={
           <button
             type="button"
@@ -401,6 +401,7 @@ function Fact({ space, claim, writable }: { space: Space; claim: GraphClaim; wri
             {claim.versionId}
           </small>
           <Identifier space={space} claim={claim} writable={writable && !!claim.editToken} />
+          {writable && claim.agreement && claim.editToken && <NotAutomatic space={space} claim={claim} />}
           {writable && <SourceActions space={space} claim={claim} />}
         </div>
       )}

@@ -37,7 +37,7 @@ export * from './graph.js';
 export * from './memory-search.js';
 import { memorySearchInput, memorySearchResult } from './memory-search.js';
 export * from './names.js';
-import { manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
+import { agreementPreview, manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import {
   calendarEvent, calendarWindow, createEventInput, createTaskInput, createTaskListInput, listSuggestions, task, taskList, taskSettings, updatedTask,
@@ -1657,6 +1657,10 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
         z.object({ action: z.literal('add'), versionId: z.string(), fact: manualFact }),
         z.object({ action: z.literal('change'), versionId: z.string(), claimId: z.string(), expected: z.string(), fact: manualFact }),
         z.object({ action: z.enum(['source', 'false', 'undoEarlier']), claimId: z.string(), expected: z.string() }),
+        /** A fact accepted automatically back to a suggestion; it is then never accepted automatically again. */
+        z.object({ action: z.literal('notAutomatic'), claimId: z.string(), expected: z.string() }),
+        /** A person confirms a fact so far accepted automatically: it is theirs then, as if they had accepted it. */
+        z.object({ action: z.literal('confirmAutomatic'), claimId: z.string(), expected: z.string() }),
         z.object({ action: z.literal('undo'), groupId: z.string() }),
       ]),
     }),
@@ -1670,6 +1674,30 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({ entityId: z.string(), expected: z.string(), undo: z.boolean().optional() }),
     output: z.object({ undoId: z.string().optional() }),
     http: { method: 'POST', path: '/graph/entities/{entityId}/remove' },
+  },
+  /**
+   * Accepting facts when documents agree (`src/agreement.ts`): what turning it on would accept,
+   * counted over every waiting suggestion the reader may decide, with examples and near misses.
+   * Changes nothing.
+   */
+  'drive/agreement-preview': {
+    summary: 'Preview accepting Memory facts that several documents agree on',
+    permission: 'drive:write',
+    input: z.object({}),
+    output: agreementPreview,
+    http: { method: 'GET', path: '/graph/agreement' },
+  },
+  /**
+   * Turn the rule on or off. On applies it to waiting suggestions too, `AGREEMENT_BATCH` facts per
+   * call: call again with `continue` while `more`. Off with `revert` puts every automatic acceptance back as a suggestion.
+   * `continue` leaves the setting alone and answers `stopped` when it is no longer `enabled`.
+   */
+  'drive/set-agreement': {
+    summary: 'Turn accepting Memory facts that several documents agree on on or off',
+    permission: 'drive:manage',
+    input: z.object({ enabled: z.boolean(), revert: z.boolean().optional(), continue: z.boolean().optional() }),
+    output: z.object({ enabled: z.boolean(), applied: z.number().int(), withdrawn: z.number().int(), more: z.boolean(), stopped: z.boolean().optional() }),
+    http: { method: 'POST', path: '/graph/agreement' },
   },
   /** The space's review queue: open statements from readable files, prioritized for review. */
   'drive/graph-suggestions': {

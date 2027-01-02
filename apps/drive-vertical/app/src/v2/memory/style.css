@@ -184,3 +184,9 @@
     gap: var(--wa-space-s);
   }
 }
+
+/* Accepted because documents agree, never by a person (`agreement.ts`). */
+.agreed-mark {
+  display: block;
+  color: var(--wa-color-warning-on-quiet, inherit);
+}

@@ -94,6 +94,12 @@ export const graphClaim = z.object({
   currentVersionId: z.string().optional(),
   /** Source-specific access on review queue rows. */
   canWrite: z.boolean().optional(),
+  /**
+   * On a claim accepted automatically because documents agree (`decidedBy: 'auto:agreed'`), never
+   * by a person: from how many documents the reader can open, whether three different document
+   * dates carry it (`dated`; false: it may be old), and the newest date among those they can open.
+   */
+  agreement: z.object({ documents: z.number().int(), dated: z.boolean(), newestDate: z.string().nullable() }).optional(),
 });
 export type GraphClaim = z.infer<typeof graphClaim>;
 
@@ -239,3 +245,32 @@ export const graphMergeResult = z.object({
   superseded: z.number().int(),
 });
 export type GraphMergeResult = z.infer<typeof graphMergeResult>;
+
+/** Why a fact several documents give is not accepted automatically (`src/agreement.ts`). */
+export const AGREEMENT_MISSES = ['fewDocuments', 'lowConfidence', 'quoteNotFound', 'rejected', 'reopened', 'otherSubject', 'identityCheck', 'sameName'] as const;
+
+const agreementExample = z.object({
+  subject: z.string(), subjectId: z.string(), predicate: z.string(), value: z.string(),
+  /** `dated`: three documents with three dates; `many`: five documents, dates or not. */
+  path: z.enum(['dated', 'many']).nullable(),
+  documents: z.array(z.object({ fileId: z.string(), name: z.string(), date: z.string().nullable(), counts: z.boolean() })),
+  misses: z.array(z.enum(AGREEMENT_MISSES)),
+});
+
+/** What turning the rule on would do, over every waiting suggestion the reader may decide. */
+export const agreementPreview = z.object({
+  enabled: z.boolean(),
+  /** The reader may turn it on or off (they manage the space). */
+  canChange: z.boolean(),
+  wouldAccept: z.object({
+    total: z.number().int(), dated: z.number().int(), many: z.number().int(),
+    byPredicate: z.array(z.object({ predicate: z.string(), dated: z.number().int(), many: z.number().int() })),
+  }),
+  /** Facts at least two documents give that the rule does not accept, by why (one fact may count under several). */
+  nearMisses: z.object({ total: z.number().int(), byReason: z.array(z.object({ reason: z.enum(AGREEMENT_MISSES), count: z.number().int() })) }),
+  /** Already accepted this way and readable by the reader. */
+  acceptedNow: z.number().int(),
+  examples: z.array(agreementExample),
+  nearMissExamples: z.array(agreementExample),
+});
+export type AgreementPreview = z.infer<typeof agreementPreview>;
